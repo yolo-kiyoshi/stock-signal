@@ -18,7 +18,7 @@ help:
 	  '' \
 	  '毎日の操作' \
 	  '  make start          アプリをバックグラウンド起動（コード・設定変更も反映）' \
-	  '  make update         日足・財務・市場候補を更新（完了まで待機）' \
+	  '  make update         日足・財務・市場候補・先行予測を更新（完了まで待機）' \
 	  '  make stop           画面・API・DBを停止（保存データは維持）' \
 	  '  make status         コンテナの起動・正常性を確認' \
 	  '  make logs           APIログを追跡（Ctrl+Cでログ表示だけ終了）' \
@@ -35,6 +35,7 @@ help:
 	  '  make build          Python・画面のイメージと画面の依存関係を更新' \
 	  '  make migrate        DBスキーマだけ更新' \
 	  '  make check          pytest・ruff・画面の型検査・ESLintを順に実行' \
+	  '  make forecast-research  保存日足で銘柄横断モデルを学習・比較' \
 	  '  make rsi-study      保存日足でRSI逆行の比較検証（売買区分は変更しない）' \
 	  '  make rsi-watch-study RSI逆行後の反転監視を比較検証' \
 	  '  make test           pytestを分離テストDBで実行' \
@@ -88,12 +89,12 @@ logs: doctor
 	$(COMPOSE) logs --follow --tail=100 "$$SERVICE"
 
 update: build-python
-	@printf '%s\n' '日足・財務・市場候補を更新します。API制限と取得範囲により時間がかかります。'
+	@printf '%s\n' '日足・財務・市場候補・3／5営業日先の予測を更新します。取得・学習範囲により時間がかかります。'
 	@$(COMPOSE) run --rm batch
 	@if [ "$$($(COMPOSE) ps --status running --services api)" = "api" ]; then \
 	  $(COMPOSE) restart api; \
 	fi
-	@printf '%s\n' 'データ更新が完了しました。開いている画面を再読み込みしてください。'
+	@printf '%s\n' '予測を含むデータ更新が完了しました。画面の「予測分析」タブで結果を確認できます。'
 
 validate-symbols:
 	@set -f; \
@@ -138,3 +139,7 @@ rsi-watch-study: build-python
 	@printf '%s\n' '100銘柄の保存日足で反転監視を検証します。購入区分は変更しません。'
 	@$(COMPOSE) run --rm -T app python < scripts/evaluate_divergence_watch.py
 	@printf '%s\n' '検証結果: reports/divergence-watch-study.json'
+
+.PHONY: forecast-research
+forecast-research: migrate
+	$(COMPOSE) run --rm -e OMP_NUM_THREADS=2 -e OPENBLAS_NUM_THREADS=2 app stock-signal forecast-research --output reports/private/forecast-research.json

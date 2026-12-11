@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from dataclasses import replace
+
 from stock_signal.analysis.base import AnalysisEngine
 from stock_signal.analysis.decision import LongOnlyDecisionPolicy
 from stock_signal.analysis.engine import RuleBasedAnalysisEngine
@@ -15,6 +17,7 @@ from stock_signal.market_environment import (
     apply_market_regime_gate,
     latest_market_regime_for_analysis,
 )
+from stock_signal.prediction.store import load_or_create_forecast
 from stock_signal.research import ResearchInputs, enrich_analysis
 
 _ACTION_RANK = {
@@ -58,6 +61,10 @@ class AnalysisService:
             jquants_plan=self.jquants_plan,
         )
         result = self.engine.analyze(symbol, bars, horizon_days, context)
+        if horizon_days == 5:
+            result = replace(
+                result, pattern_forecast=load_or_create_forecast(self.database_url, bars)
+            )
         technical_action = result.investment_decision.action.value
         result = apply_market_regime_gate(
             result,
@@ -120,6 +127,10 @@ class AnalysisService:
                 jquants_plan=self.jquants_plan,
             )
             result = self.engine.analyze(item.symbol, bars, horizon_days, context)
+            if horizon_days == 5:
+                result = replace(
+                    result, pattern_forecast=load_or_create_forecast(self.database_url, bars)
+                )
             if include_research:
                 technical_action = result.investment_decision.action.value
                 result = enrich_analysis(

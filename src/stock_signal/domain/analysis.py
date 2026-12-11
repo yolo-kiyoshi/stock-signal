@@ -9,7 +9,7 @@ if TYPE_CHECKING:
     from stock_signal.domain.market_data import DailyBar
 
 
-ANALYSIS_ENGINE_VERSION = "2.20.0"
+ANALYSIS_ENGINE_VERSION = "2.21.0"
 
 
 class Direction(StrEnum):
@@ -353,6 +353,7 @@ class AnalysisResult:
     swing_pullback: PositionEntryAssessment | None = None
     entry_diagnostics: EntryDiagnostics | None = None
     market_gate_diagnostic: MarketGateDiagnostic | None = None
+    pattern_forecast: dict | None = None
 
     @property
     def winning_score(self) -> float:

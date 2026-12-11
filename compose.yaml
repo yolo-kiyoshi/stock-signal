@@ -19,6 +19,7 @@ x-stock-signal: &stock-signal
     - ./tests:/app/tests
     - ./migrations:/app/migrations
     - ./alembic.ini:/app/alembic.ini:ro
+    - ./pyproject.toml:/app/pyproject.toml:ro
     - ./data:/app/data:ro
     - ./models:/app/models
     - ./reports:/app/reports

@@ -10,6 +10,8 @@ import type { CandidateAction } from "@/lib/candidate-summary";
 import { ResearchPanel } from "@/components/research-panel";
 import { PositionJournal } from "@/components/position-journal";
 import { EntryDiagnosticsView, entryStrategyLabels } from "@/components/entry-diagnostics";
+import { PatternForecastView } from "@/components/pattern-forecast";
+import { ForecastDashboard } from "@/components/forecast-dashboard";
 import { PriceChart } from "@/components/price-chart";
 import type {
   AiReviewResponse,
@@ -22,13 +24,14 @@ import type {
   RakutenImportResponse,
 } from "@/types/api";
 
-type WorkspaceView = "dashboard" | "analysis";
+type WorkspaceView = "dashboard" | "analysis" | "forecast";
+const workspaceViews: WorkspaceView[] = ["dashboard", "analysis", "forecast"];
 const workspaceViewKey = "tomoshibiyori.workspace-view";
 let fallbackWorkspaceView: WorkspaceView = "dashboard";
 function readWorkspaceView(): WorkspaceView {
   try {
     const saved = window.localStorage.getItem(workspaceViewKey);
-    return saved === "analysis" ? "analysis" : "dashboard";
+    return saved === "analysis" || saved === "forecast" ? saved : "dashboard";
   } catch {
     return fallbackWorkspaceView;
   }
@@ -150,6 +153,7 @@ function earningsTag(item: NavItem): string {
 }
 
 function freshnessTag(item: NavItem): string {
+  if (item.data_age_days == null && item.latest_trade_date) return `日足 ${item.latest_trade_date}`;
   if (item.freshness_status === "missing" || item.data_age_days == null) return "日足 未取得";
   if (item.data_age_days === 0) return "日足 最新";
   return `日足 ${item.data_age_days}日前`;
@@ -623,7 +627,7 @@ export function DashboardShell({ data }: { data: DashboardData }) {
   return (
     <>
     <div className="workspace-view-tabs" role="tablist" aria-label="表示画面">
-      {(["dashboard", "analysis"] as const).map(view => (
+      {workspaceViews.map(view => (
         <button key={view} type="button" role="tab" id={`view-tab-${view}`}
           aria-controls={`view-panel-${view}`} aria-selected={workspaceView === view}
           tabIndex={workspaceView === view ? 0 : -1}
@@ -631,11 +635,11 @@ export function DashboardShell({ data }: { data: DashboardData }) {
           onKeyDown={event => {
             if (!["ArrowLeft", "ArrowRight", "Home", "End"].includes(event.key)) return;
             event.preventDefault();
-            const next = event.key === "Home" ? "dashboard" : event.key === "End" ? "analysis" : view === "dashboard" ? "analysis" : "dashboard";
+            const next = event.key === "Home" ? workspaceViews[0] : event.key === "End" ? workspaceViews.at(-1)! : workspaceViews[(workspaceViews.indexOf(view) + (event.key === "ArrowLeft" ? 2 : 1)) % workspaceViews.length];
             switchWorkspaceView(next);
             document.getElementById(`view-tab-${next}`)?.focus();
           }}>
-          {view === "dashboard" ? "ダッシュボード" : "銘柄分析"}
+          {view === "dashboard" ? "ダッシュボード" : view === "analysis" ? "銘柄分析" : "予測分析"}
         </button>
       ))}
     </div>
@@ -644,6 +648,19 @@ export function DashboardShell({ data }: { data: DashboardData }) {
     <CandidateDashboard data={data} selectedHorizon={tab === "candidates" ? candidateHorizon : null}
       selectedAction={candidateAction} onSelect={selectCandidateSummary} refreshing={refreshing}
       onRefresh={() => startRefresh(() => router.refresh())} />
+    </div>
+    <div id="view-panel-forecast" role="tabpanel" aria-labelledby="view-tab-forecast"
+      className="dashboard-view-panel" hidden={workspaceView !== "forecast"}>
+      {workspaceView === "forecast" && <ForecastDashboard onSelect={item => {
+        const known = candidateUniverse(data, 5).find(value => value.symbol === item.symbol && value.provider === item.provider);
+        const sameDate = known?.latest_trade_date === item.latest_date;
+        setTab("candidates"); setCandidateHorizon(5); setCandidateAction("all");
+        setQuery(""); setListFilters(defaultListFilters);
+        setHorizon(5); beginSelection({ ...known, ...item, latest_trade_date: item.latest_date,
+          data_age_days: sameDate ? known?.data_age_days : null,
+          freshness_status: sameDate ? known?.freshness_status : undefined,
+        }); switchWorkspaceView("analysis");
+      }} />}
     </div>
     <div id="view-panel-analysis" role="tabpanel" aria-labelledby="view-tab-analysis"
       hidden={workspaceView !== "analysis"} className={`workspace${sidebarCollapsed ? " sidebar-is-collapsed" : ""}`}>
@@ -1004,6 +1021,7 @@ export function DashboardShell({ data }: { data: DashboardData }) {
             </section>
 
             <ResearchPanel research={analysis.research} symbol={analysis.symbol} />
+            <PatternForecastView forecast={analysis.pattern_forecast} />
 
             {stage && (
               <section className="stage-card">

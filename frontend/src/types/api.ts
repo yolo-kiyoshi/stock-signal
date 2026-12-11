@@ -177,7 +177,23 @@ export type DailyBar = {
   volume: number;
 };
 
+export type PriceForecast = {
+  trading_dates?: string[];
+  status: string;
+  as_of_date?: string;
+  base_price?: number;
+  generated_at?: string;
+  version?: string;
+  items: Array<{
+    horizon_days: number;
+    status: string;
+    metrics?: { interval_coverage: number; test_count: number };
+    point: null | { target_date: string; price: number; lower: number; upper: number };
+  }>;
+};
+
 export type DailyBarsResponse = {
+  price_forecast?: PriceForecast;
   range: { from: string; to: string };
   source: { provider: string; is_adjusted: boolean; price_basis: string };
   freshness: { latest_trade_date: string; status: string };
@@ -252,6 +268,28 @@ export type EquityCheck = {
 };
 
 export type AnalysisResponse = {
+  pattern_forecast?: {
+    as_of_date: string | null;
+    status: string;
+    message: string;
+    items: Array<{
+      kind: string;
+      name: string;
+      horizon_days: number;
+      trigger: number;
+      invalidation: number;
+      status: string;
+      trained_through?: string;
+      tested_through?: string;
+      metrics: { train_count: number; calibration_count: number; test_count: number };
+      probabilities: {
+        held_breakout: number;
+        failed_breakout: number;
+        invalidated_first: number;
+        no_event: number;
+      } | null;
+    }>;
+  } | null;
   market_gate_diagnostic?: MarketGateDiagnostic | null;
   entry_diagnostics?: EntryDiagnostics | null;
   swing_pullback?: AnalysisStage | null;

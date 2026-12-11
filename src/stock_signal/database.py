@@ -2053,6 +2053,10 @@ def load_latest_market_regime_snapshot(
 def reset_database(database_url: str) -> None:
     """テスト用に全業務テーブルを空へ戻し、既定値を再作成する。"""
     table_names = [
+        "price_forecasts",
+        "forecast_research_runs",
+        "pattern_forecast_studies",
+        "pattern_forecasts",
         "bps_reviews",
         "financial_disclosures",
         "portfolio_risk_settings",

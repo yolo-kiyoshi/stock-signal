@@ -39,6 +39,25 @@ def build_parser() -> argparse.ArgumentParser:
         description="日本株の日次テクニカル分析",
     )
     subparsers = parser.add_subparsers(dest="command", required=True)
+    research_parser = subparsers.add_parser(
+        "forecast-research", help="保存日足で銘柄横断モデルを学習・比較しDBへ保存する"
+    )
+    research_parser.add_argument("--provider", default="jquants")
+    research_parser.add_argument("--limit", type=int, default=0)
+    research_parser.add_argument("--cost-bps", type=float, default=20)
+    research_parser.add_argument("--output", type=Path)
+    refresh_parser = subparsers.add_parser(
+        "pattern-forecast-update", help="保存日足から先行予測を生成・保存する"
+    )
+    refresh_parser.add_argument("symbols", nargs="*")
+    refresh_parser.add_argument("--provider", default="jquants")
+    forecast_parser = subparsers.add_parser(
+        "pattern-forecast-study", help="形成中パターンの先行分析を時系列順に比較検証する"
+    )
+    forecast_parser.add_argument("symbol")
+    forecast_parser.add_argument("--provider", default="jquants")
+    forecast_parser.add_argument("--cost-bps", type=float, default=20)
+    forecast_parser.add_argument("--output", type=Path)
     context_parser = subparsers.add_parser(
         "position-context", help="Codex向けの保有資料を保存データから生成する"
     )
@@ -175,6 +194,48 @@ def build_parser() -> argparse.ArgumentParser:
 
 
 def _run_command(args: argparse.Namespace, settings: Settings) -> int:
+    if args.command == "forecast-research":
+        from stock_signal.prediction.research import run_research
+        from stock_signal.prediction.research_store import save_research
+
+        report = run_research(
+            settings.database_url, args.provider, args.limit, args.cost_bps,
+            progress=lambda message: print(message, file=sys.stderr, flush=True),
+        )
+        run_id = save_research(settings.database_url, report)
+        if args.output:
+            args.output.parent.mkdir(parents=True, exist_ok=True)
+            args.output.write_text(
+                json.dumps(report, ensure_ascii=False, indent=2), encoding="utf-8",
+            )
+        print(json.dumps({"id": run_id, "symbol_count": report["symbol_count"],
+                          "sample_count": report["sample_count"], "adopted": False},
+                         ensure_ascii=False))
+        return 0
+    if args.command == "pattern-forecast-update":
+        from dataclasses import asdict
+
+        from stock_signal.prediction.dashboard import update_forecasts
+
+        result = update_forecasts(
+            settings.database_url, limit=settings.market_screening_limit,
+            targets={(symbol, args.provider) for symbol in args.symbols} if args.symbols else None,
+        )
+        print(json.dumps(asdict(result), ensure_ascii=False, indent=2))
+        return 1 if result.status == "failed" else 0
+    if args.command == "pattern-forecast-study":
+        from stock_signal.prediction.study_store import save_study
+
+        report = save_study(
+            settings.database_url, args.symbol, args.provider, args.cost_bps,
+        )["report"]
+        output = json.dumps(report, ensure_ascii=False, indent=2)
+        if args.output:
+            args.output.parent.mkdir(parents=True, exist_ok=True)
+            args.output.write_text(output, encoding="utf-8")
+        else:
+            print(output)
+        return 0
     if args.command in {
         "position-context", "thesis-save", "position-review-save", "position-journal",
     }:
@@ -513,7 +574,9 @@ def _run_command(args: argparse.Namespace, settings: Settings) -> int:
                 json.dumps(
                     {
                         "mode": "dry-run",
-                        "pipeline": "差分取得 -> 検証 -> 保存 -> ルール分析",
+                        "pipeline": (
+                            "差分取得 -> 検証 -> 保存 -> ルール分析 -> 先行予測の生成・保存"
+                        ),
                         "targets": [
                             {"symbol": item.symbol, "provider": item.provider}
                             for item in items

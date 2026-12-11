@@ -224,7 +224,10 @@ def test_daily_batch_fetches_only_after_latest_date_and_records_run(database_url
     status, finished_at, summary_json = get_pipeline_run(database_url, result.run_id)
     assert status == "success"
     assert finished_at is not None
-    assert json.loads(summary_json) == {"succeeded": 2, "failed": 0}
+    assert json.loads(summary_json) == {"succeeded": 3, "failed": 0}
+    forecast = next(item for item in result.items if item.symbol == "@FORECAST")
+    assert forecast.upserted == 1
+    assert forecast.analysis_summary["mode"] == "shadow"
     assert result.items[0].analysis_summary.keys() == {"5", "20"}
     assert result.items[0].analysis_summary["5"]["action"] in {
         "buy_candidate",
@@ -258,7 +261,7 @@ def test_failure_of_one_symbol_does_not_discard_other_symbol(database_url) -> No
     ).run()
 
     assert result.status == "partial_failure"
-    assert result.succeeded == 2
+    assert result.succeeded == 3
     assert result.failed == 1
     assert load_daily_bars(database_url, "1111", provider="good")
     assert next(item for item in result.items if item.symbol == "2222").error_message
@@ -293,6 +296,7 @@ def test_light_batch_syncs_references_and_activates_security_code(database_url) 
         "@TOPIX",
         "@EARNINGS",
         "@SCREEN",
+        "@FORECAST",
         "@FINS:7203",
         "7203",
     }

@@ -9,6 +9,8 @@ description = "日本株の日次テクニカル分析アプリケーション"
 readme = "README.md"
 requires-python = ">=3.12"
 dependencies = [
+  "exchange-calendars>=4.13,<5",
+  "scikit-learn>=1.6,<1.8",
   "alembic>=1.16,<2",
   "fastapi>=0.116,<1",
   "openai>=2.0,<3",
@@ -41,6 +43,7 @@ filterwarnings = [
 [tool.ruff]
 target-version = "py312"
 line-length = 100
+extend-exclude = ["reports/private"]
 
 [tool.ruff.lint]
 select = ["E", "F", "I", "UP", "B", "SIM"]

@@ -55,6 +55,9 @@ from stock_signal.importers.rakuten import (
 )
 from stock_signal.market_environment import market_regime_as_dict
 from stock_signal.persistence.engine import check_database
+from stock_signal.prediction.dashboard import forecast_dashboard, public_forecast
+from stock_signal.prediction.price_store import read_price_forecast
+from stock_signal.prediction.study_store import latest_study, save_study
 from stock_signal.web.bps_review import bps_review_router
 from stock_signal.web.position_journal import journal_router
 
@@ -293,6 +296,7 @@ def _serialize_analysis(result, display_name: str | None = None) -> dict[str, ob
             asdict(result.market_gate_diagnostic)
             if result.market_gate_diagnostic is not None else None
         ),
+        "pattern_forecast": public_forecast(result.pattern_forecast),
         "research": result.research,
         "entry_diagnostics": (
             asdict(result.entry_diagnostics) if result.entry_diagnostics is not None else None
@@ -1067,6 +1071,7 @@ def daily_bars(
 
     is_adjusted = all(bar.is_adjusted or bar.symbol == "TOPIX" for bar in all_bars)
     return {
+        "price_forecast": read_price_forecast(settings.database_url, calculation_bars),
         "instrument": {"symbol": source_bar.symbol},
         "range": {"from": from_date.isoformat(), "to": to_date.isoformat()},
         "source": {
@@ -1149,6 +1154,36 @@ def candidates(
         "notice": ("判定スコアと根拠の強さは参考値であり、将来の確率ではありません"),
         "items": [_serialize_analysis(result, name) for name, result in analyses],
     }
+
+
+@app.get("/api/v1/pattern-forecasts")
+def saved_pattern_forecasts() -> dict:
+    """計算を起動せず、日次更新で保存した予測の状態を返す。"""
+    return forecast_dashboard(settings.database_url)
+
+
+@app.get("/api/v1/instruments/{symbol}/pattern-forecast-study")
+def saved_pattern_forecast_study(symbol: str, provider: str = "jquants") -> dict:
+    """保存した比較検証の結果を返す。"""
+    return latest_study(settings.database_url, symbol, provider)
+
+
+_forecast_study_lock = Lock()
+
+
+@app.post("/api/v1/instruments/{symbol}/pattern-forecast-study")
+def run_pattern_forecast_study(
+    symbol: str, provider: str = "jquants", cost_bps: float = Query(20, ge=0, le=10000),
+) -> dict:
+    """保存日足だけで比較し、画面から再利用できる形で保存する。"""
+    if not _forecast_study_lock.acquire(blocking=False):
+        raise HTTPException(status_code=409, detail="比較検証を実行中です。完了後にお試しください")
+    try:
+        return save_study(settings.database_url, symbol, provider, cost_bps)
+    except ValueError as error:
+        raise HTTPException(status_code=422, detail=str(error)) from error
+    finally:
+        _forecast_study_lock.release()
 
 
 @app.get("/api/v1/instruments/{symbol}/analysis/latest")
@@ -1352,3 +1387,11 @@ async def update_portfolio_risk_settings(request: Request) -> dict:
         raise HTTPException(status_code=422, detail=str(error)) from error
     save_risk_settings(settings.database_url, payload)
     return {"settings": payload}
+
+
+@app.get("/api/v1/forecast-research")
+def saved_forecast_research() -> dict:
+    """銘柄横断モデルの保存済み比較結果を返す。"""
+    from stock_signal.prediction.research_store import latest_research
+
+    return latest_research(settings.database_url)

@@ -43,6 +43,7 @@ from stock_signal.market_sync import (
     sync_instrument_master,
 )
 from stock_signal.persistence.engine import check_database
+from stock_signal.prediction.dashboard import update_forecasts
 from stock_signal.providers.base import (
     LightPlanDataProvider,
     MarketDataError,
@@ -150,6 +151,11 @@ class DailyBatchRunner:
                     run_id,
                     screen_result,
                 )
+                forecast_result = update_forecasts(
+                    self.settings.database_url, limit=self.settings.market_screening_limit,
+                )
+                item_results.append(forecast_result)
+                record_pipeline_item(self.settings.database_url, run_id, forecast_result)
                 status = self._overall_status(item_results)
                 finish_pipeline_run(
                     self.settings.database_url,
@@ -304,6 +310,7 @@ class DailyBatchRunner:
                 "entry_score": decision.entry_score if decision else None,
                 "patterns": [pattern.pattern_type.value for pattern in analysis.patterns],
                 "engine_version": analysis.engine_version,
+                "pattern_forecast": analysis.pattern_forecast,
                 "transition_phase": transition.phase.value if transition else None,
                 "transition_progress": (
                     None
@@ -399,6 +406,7 @@ class DailyBatchRunner:
                             action=decision.action.value,
                             evidence_score=decision.evidence_score,
                             analysis_json={
+                                "pattern_forecast": result.pattern_forecast,
                                 "market_gate_diagnostic": (
                                     asdict(result.market_gate_diagnostic)
                                     if result.market_gate_diagnostic is not None else None

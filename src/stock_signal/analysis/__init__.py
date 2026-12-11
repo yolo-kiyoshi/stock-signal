@@ -1,10 +1,17 @@
-"""画面表示や候補抽出に使う分析サービス。"""
-from stock_signal.analysis.engine import RuleBasedAnalysisEngine
-from stock_signal.analysis.historical_validation import HistoricalValidationService
-from stock_signal.analysis.service import AnalysisService
+"""分析サービスは必要時に読み込み、予測モジュールとの循環参照を避ける。"""
 
-__all__ = [
-    "AnalysisService",
-    "HistoricalValidationService",
-    "RuleBasedAnalysisEngine",
-]
+from importlib import import_module
+
+__all__ = ["AnalysisService", "HistoricalValidationService", "RuleBasedAnalysisEngine"]
+
+
+def __getattr__(name):
+    """公開サービスの互換性を保ちながら遅延読み込みする。"""
+    modules = {
+        "AnalysisService": "service",
+        "HistoricalValidationService": "historical_validation",
+        "RuleBasedAnalysisEngine": "engine",
+    }
+    if name not in modules:
+        raise AttributeError(name)
+    return getattr(import_module(f"stock_signal.analysis.{modules[name]}"), name)

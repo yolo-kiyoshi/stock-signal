@@ -11,6 +11,7 @@ TOMOSHIBIYORIの機能仕様、理論的背景、未解決・残課題をまと�
 | [製品・設計仕様](product-design.md) | 機能全体、画面、データ取得、保存、バッチ、分析の構成 |
 | [フロントエンド・認証](frontend-auth-architecture.md) | Next.js、BFF、FastAPIの責務、認証境界、設定契約 |
 | [分析ロジック](investment-judgment-guide.md) | 指標、パターン、状態遷移、分析期間、判定式、過去当てはめ |
+| [形成中パターンの先行分析](pattern-forecast.md) | 3／5営業日先の成立・無効化予測、時系列校正、研究用比較 |
 | [スイング押し目反発と価格位置](swing-pullback-and-diagnostics.md) | 押し目条件、抵抗帯、価格診断、候補一覧と詳細の整合性 |
 | [財務・保有リスク](light-research-design.md) | 財務の時点と欠損、会社予想、株数上限、集中度 |
 | [BPS参照と財務確認待ち](bps-reference.md) | BPSの出典、過去値の資料確認・失効、確認待ちの表示 |

@@ -222,6 +222,41 @@ Index(
     predictions.c.as_of_date.desc(),
 )
 
+pattern_forecast_studies = Table(
+    "pattern_forecast_studies", metadata,
+    Column("cache_key", String(64), primary_key=True),
+    Column("symbol", String(12), nullable=False),
+    Column("provider", String(40), nullable=False),
+    Column("report_json", JSONB, nullable=False),
+    Column("created_at", DateTime(timezone=True), nullable=False, server_default=func.now()),
+)
+
+pattern_forecasts = Table(
+    "pattern_forecasts",
+    metadata,
+    Column("input_hash", String(64), primary_key=True),
+    Column("symbol", String(12), nullable=False),
+    Column("provider", String(40), nullable=False),
+    Column("as_of_date", Date, nullable=False),
+    Column("version", String(100), nullable=False),
+    Column("forecast_json", JSONB, nullable=False),
+    Column("checked_at", DateTime(timezone=True), nullable=False, server_default=func.now()),
+    Column("created_at", DateTime(timezone=True), nullable=False, server_default=func.now()),
+)
+
+price_forecasts = Table(
+    "price_forecasts",
+    metadata,
+    Column("input_hash", String(64), primary_key=True),
+    Column("symbol", String(12), nullable=False),
+    Column("provider", String(40), nullable=False),
+    Column("as_of_date", Date, nullable=False),
+    Column("version", String(100), nullable=False),
+    Column("forecast_json", JSONB, nullable=False),
+    Column("checked_at", DateTime(timezone=True), nullable=False, server_default=func.now()),
+    Column("created_at", DateTime(timezone=True), nullable=False, server_default=func.now()),
+)
+
 analysis_snapshots = Table(
     "analysis_snapshots",
     metadata,
@@ -396,4 +431,11 @@ portfolio_risk_settings = Table(
     Column("name", String(100), primary_key=True),
     Column("payload", JSONB, nullable=False),
     Column("updated_at", DateTime(timezone=True), server_default=func.now(), nullable=False),
+)
+
+forecast_research_runs = Table(
+    "forecast_research_runs", metadata,
+    Column("id", String(36), primary_key=True),
+    Column("created_at", DateTime(timezone=True), nullable=False, server_default=func.now()),
+    Column("report_json", JSONB, nullable=False),
 )
