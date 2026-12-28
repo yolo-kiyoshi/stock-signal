@@ -2,11 +2,22 @@
 
 from math import isfinite
 
-POLICY_VERSION = "forecast-decision-v1"
+POLICY_VERSION = "forecast-decision-v2"
 BUY_HOLD_MIN = 0.60
 BUY_RISK_MAX = 0.20
 AVOID_RISK_MIN = 0.60
 OUTCOMES = ("held_breakout", "failed_breakout", "invalidated_first", "no_event")
+
+
+def _calibrated(item: dict) -> bool:
+    """判定対象の維持・リスク両方について検証期間の校正を確認する。"""
+    metrics = item.get("metrics")
+    if not isinstance(metrics, dict):
+        return False
+    return all(
+        type(value) in (float, int) and 0 <= value <= 0.15
+        for value in (metrics.get("hold_calibration_error"), metrics.get("risk_calibration_error"))
+    )
 
 
 def classify_forecast(forecast: dict | None, horizon: int, *, stale: bool = False) -> dict:
@@ -79,8 +90,13 @@ def classify_forecast(forecast: dict | None, horizon: int, *, stale: bool = Fals
             }
         return {**result, "reason": f"{horizon}営業日先の予測が未生成のため判定保留です。"}
 
-    risks = [entry for entry in valid if entry[2] >= AVOID_RISK_MIN]
-    buys = [entry for entry in valid if entry[1] >= BUY_HOLD_MIN and entry[2] <= BUY_RISK_MAX]
+    risks = [entry for entry in valid if entry[2] >= AVOID_RISK_MIN - 1e-12]
+    qualified = [
+        entry
+        for entry in valid
+        if entry[1] >= BUY_HOLD_MIN - 1e-12 and entry[2] <= BUY_RISK_MAX + 1e-12
+    ]
+    buys = [entry for entry in qualified if _calibrated(entry[0])]
     if risks:
         chosen = max(risks, key=lambda entry: (entry[2], -entry[1], entry[0].get("kind", "")))
         action = "avoid_new_buy"
@@ -88,20 +104,22 @@ def classify_forecast(forecast: dict | None, horizon: int, *, stale: bool = Fals
         chosen = max(buys, key=lambda entry: (entry[1], -entry[2], entry[0].get("kind", "")))
         action = "buy_candidate"
     else:
-        chosen = max(valid, key=lambda entry: (entry[1], -entry[2], entry[0].get("kind", "")))
+        chosen = max(
+            qualified or valid, key=lambda entry: (entry[1], -entry[2], entry[0].get("kind", ""))
+        )
         action = "watch"
     item, hold, risk = chosen
     name = item.get("name") or "形成中パターン"
-    reason = {
-        "buy_candidate": (
-            f"{name}の成立・維持が候補水準を満たし、"
-            "失敗・無効化が低いため購入候補です。"
-        ),
-        "avoid_new_buy": f"{name}の失敗・無効化が回避水準以上のため、新規購入回避に分類します。",
-        "watch": (
-            f"{name}の予測は購入候補・回避の条件に届かず、確認待ちです。"
-        ),
-    }[action]
+    if action == "buy_candidate":
+        reason = f"{name}の成立・維持、失敗・無効化、校正誤差が基準を満たすため購入候補です。"
+    elif action == "avoid_new_buy":
+        reason = f"{name}の失敗・無効化が回避水準以上のため、新規購入回避に分類します。"
+    elif qualified:
+        reason = f"{name}の維持またはリスクの校正が基準未達または未確認のため、様子見です。"
+    elif hold < BUY_HOLD_MIN - 1e-12:
+        reason = f"{name}の成立・維持が候補基準の{BUY_HOLD_MIN:.0%}に届いていません。"
+    else:
+        reason = f"{name}の失敗・無効化が候補上限の{BUY_RISK_MAX:.0%}を超えています。"
     if risks and buys:
         reason += "別の形状の候補条件より、回避側の根拠を優先しています。"
     return {

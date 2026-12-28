@@ -39,12 +39,17 @@ def build_parser() -> argparse.ArgumentParser:
         description="日本株の日次テクニカル分析",
     )
     subparsers = parser.add_subparsers(dest="command", required=True)
+    value = subparsers.add_parser("value-update", help="押し目分類と投資妙味を更新")
+    value.add_argument("--study", action="store_true", help="全市場の期間別比較も更新")
+    shadow = subparsers.add_parser("shadow-five", help="5営業日の並行検証を記録する")
+    shadow.add_argument("--sync", action="store_true", help="全市場とTOPIXの日足も同期する")
     research_parser = subparsers.add_parser(
         "forecast-research", help="保存日足で銘柄横断モデルを学習・比較しDBへ保存する"
     )
     research_parser.add_argument("--provider", default="jquants")
     research_parser.add_argument("--limit", type=int, default=0)
     research_parser.add_argument("--cost-bps", type=float, default=20)
+    research_parser.add_argument("--workers", type=int, default=1, help="日足集計の並列数")
     research_parser.add_argument("--output", type=Path)
     refresh_parser = subparsers.add_parser(
         "pattern-forecast-update", help="保存日足から先行予測を生成・保存する"
@@ -194,12 +199,30 @@ def build_parser() -> argparse.ArgumentParser:
 
 
 def _run_command(args: argparse.Namespace, settings: Settings) -> int:
+    if args.command == "shadow-five":
+        from datetime import datetime
+        from zoneinfo import ZoneInfo
+
+        result = DailyBatchRunner(
+            settings, today=lambda: datetime.now(ZoneInfo("Asia/Tokyo")).date()
+        ).shadow_daily(args.sync)
+        print(json.dumps(result.analysis_summary or {"error": result.error_message},
+                         ensure_ascii=False))
+        return int(result.status == "failed")
+
+    if args.command == "value-update":
+        from stock_signal.prediction.value_store import refresh
+
+        print(refresh(settings.database_url, study=args.study))
+        return 0
+
     if args.command == "forecast-research":
         from stock_signal.prediction.research import run_research
         from stock_signal.prediction.research_store import save_research
 
         report = run_research(
             settings.database_url, args.provider, args.limit, args.cost_bps,
+            workers=args.workers,
             progress=lambda message: print(message, file=sys.stderr, flush=True),
         )
         run_id = save_research(settings.database_url, report)
@@ -550,6 +573,7 @@ def _run_command(args: argparse.Namespace, settings: Settings) -> int:
     if args.command == "preopen":
         provider = AlphaVantageProvider(
             api_key=settings.alpha_vantage_api_key,
+            include_fx_spot=True,
             minimum_request_interval=(
                 settings.market_environment_request_interval_seconds
             ),

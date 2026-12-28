@@ -1393,5 +1393,6 @@ async def update_portfolio_risk_settings(request: Request) -> dict:
 def saved_forecast_research() -> dict:
     """銘柄横断モデルの保存済み比較結果を返す。"""
     from stock_signal.prediction.research_store import latest_research
+    from stock_signal.prediction.shadow import summary
 
-    return latest_research(settings.database_url)
+    return {**latest_research(settings.database_url), "shadow": summary(settings.database_url)}

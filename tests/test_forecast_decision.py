@@ -24,6 +24,7 @@ def item(values=(0.65, 0.05, 0.05, 0.25), horizon=5, kind="rectangle"):
         "kind": kind,
         "name": kind,
         "status": "validated",
+        "metrics": {"hold_calibration_error": 0.1, "risk_calibration_error": 0.1},
         "probabilities": dict(zip(OUTCOMES, values, strict=True)),
     }
 
@@ -138,7 +139,8 @@ def test_comparison_uses_the_same_maintenance_rule(monkeypatch):
     monkeypatch.setattr(
         module, "build_samples", lambda bars, h: [Sample(39, 39 + h, pattern, 1, 1)]
     )
-    monkeypatch.setattr(module, "fit", lambda samples: ({"model": True}, {"eligible": True}, []))
+    metrics = {"eligible": True, **item()["metrics"]}
+    monkeypatch.setattr(module, "fit", lambda samples: ({"model": True}, metrics, []))
     monkeypatch.setattr(module, "distribution", lambda model, setup: [0.3, 0.5, 0.1, 0.1])
     report = module.walk_forward_study(history())
     assert all(group["alert_count"] == 0 for group in report["groups"])
@@ -147,3 +149,15 @@ def test_comparison_uses_the_same_maintenance_rule(monkeypatch):
     rectangle = [g for g in report["groups"] if g["pattern"] == "rectangle"]
     assert all(g["alert_count"] == 1 and g["false_positive_rate"] == 1 for g in rectangle)
     assert report["signal_target"] == "held_breakout"
+
+
+def test_purchase_requires_calibration_for_both_decision_targets():
+    prediction = item((0.60, 0.14, 0.06, 0.20))
+    prediction["metrics"] = {"hold_calibration_error": 0.15, "risk_calibration_error": 0.15}
+    assert classify_forecast(payload(prediction), 5)["action"] == "buy_candidate"
+    for key in prediction["metrics"]:
+        altered = deepcopy(prediction)
+        altered["metrics"][key] = 0.151
+        assert classify_forecast(payload(altered), 5)["action"] == "watch"
+    del prediction["metrics"]
+    assert classify_forecast(payload(prediction), 5)["action"] == "watch"

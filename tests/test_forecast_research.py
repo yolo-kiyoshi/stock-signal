@@ -12,6 +12,7 @@ from stock_signal.prediction.research import (
     compare,
     evaluate,
     losses,
+    select_threshold,
     split_dates,
     temperature_scale,
     train_predict,
@@ -160,3 +161,54 @@ def test_calendar_audit_distinguishes_internal_gaps_from_late_listing():
     result = summarize_gaps(audit, {"A": days[:2] + days[3:], "B": days[2:]})
     assert result["missing_by_symbol"] == {"A": 1}
     assert result["changed_date_coverage"] == []
+
+
+def test_grid_respects_avoid_calibration_and_entry_gaps():
+    rows = [observation(i) for i in range(34)]
+    rows[0].trade = None
+    rows.append(observation(1, kind="double_bottom"))
+    probabilities = [[0.45, 0.1, 0.05, 0.4]] * 34 + [[0.1, 0.3, 0.3, 0.3]]
+    result = evaluate(rows, probabilities, grid=True)
+    assert result["actions"]["avoid_new_buy"] == 1
+    assert result["trade_count"] == 0
+    best = select_threshold([result["grid"]] * 2)
+    assert best["hold_min"] == 0.45
+    assert best["risk_max"] == 0.15
+    stats = evaluate(rows, probabilities, threshold=best)["optimized"]
+    assert stats["candidate_count"] == 33
+    assert stats["trade_count"] == 32
+    assert stats["mean_net_return_percent"] == 1
+    assert (
+        evaluate(rows, probabilities, allowed=set(), threshold=best)["optimized"]["trade_count"]
+        == 0
+    )
+
+
+def test_optimization_never_uses_final_returns(monkeypatch):
+    import stock_signal.prediction.research as research
+
+    rows = [observation(i, outcome=i % 4) for i in range(600)]
+
+    def predict(train, calibration, evaluation, algorithm):
+        return [[0.4, 0.1, 0.1, 0.4] for _ in evaluation], 1.0
+
+    monkeypatch.setattr(research, "train_predict", predict)
+    first = compare(rows)
+    assert first["threshold"]["hold_min"] == 0.4
+    final = first["folds"][-1]["models"]["logistic"]["optimized"]
+    assert final["double_cost_return_percent"] == pytest.approx(0.8)
+    for row in rows[480:]:
+        row.trade["net_return_percent"] = -1
+    second = compare(rows)
+    assert first["threshold"] == second["threshold"]
+    assert not second["checks"]["positive_after_cost"]
+    assert second["folds"][-1]["test_count"] == 120
+    for row in rows[300:360]:
+        row.trade["net_return_percent"] = -1
+    assert compare(rows)["threshold"] is None
+
+
+@pytest.mark.parametrize(("count", "days"), [(29, 20), (40, 9)])
+def test_sparse_or_concentrated_returns_are_rejected(count, days):
+    grid = [{"trade_count": count, "trade_dates": days, "mean_net_return_percent": 10}]
+    assert select_threshold([grid, grid]) is None

@@ -439,3 +439,43 @@ forecast_research_runs = Table(
     Column("created_at", DateTime(timezone=True), nullable=False, server_default=func.now()),
     Column("report_json", JSONB, nullable=False),
 )
+
+
+shadow_days = Table(
+    "shadow_days", metadata,
+    Column("model_id", String(64), primary_key=True),
+    Column("signal_date", Date, primary_key=True),
+    Column("created_at", DateTime(timezone=True), nullable=False, server_default=func.now()),
+    Column("predictions", JSONB, nullable=False),
+    Column("results", JSONB),
+    Column("settled_at", DateTime(timezone=True)),
+)
+
+
+opportunity_days = Table(
+    "opportunity_days", metadata,
+    Column("provider", String(40), primary_key=True),
+    Column("as_of", Date, primary_key=True),
+    Column("horizon", Integer, primary_key=True),
+    Column("grades", JSONB, nullable=False),
+    Column("performance", JSONB),
+)
+
+
+value_snapshots = Table(
+    "value_snapshots", metadata,
+    Column("as_of", Date, primary_key=True),
+    Column("version", String(32), primary_key=True),
+    Column("created_at", DateTime(timezone=True), server_default=func.now(), nullable=False),
+    Column("profiles", JSONB, nullable=False),
+    Column("study", JSONB),
+)
+
+value_forward = Table(
+    "value_forward", metadata,
+    Column("as_of", Date, primary_key=True),
+    Column("version", String(32), primary_key=True),
+    Column("recorded_at", DateTime(timezone=True), nullable=False),
+    Column("scores", JSONB, nullable=False),
+    Column("results", JSONB, nullable=False),
+)

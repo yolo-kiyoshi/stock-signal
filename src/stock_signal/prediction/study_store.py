@@ -13,7 +13,7 @@ from stock_signal.prediction.decision import POLICY_VERSION
 from stock_signal.prediction.forecast import fingerprint
 from stock_signal.prediction.study import walk_forward_study
 
-STUDY_VERSION = "pattern-study-v2"
+STUDY_VERSION = "pattern-study-v3"
 
 
 def _inputs(database_url: str, symbol: str, provider: str, cost_bps: float):

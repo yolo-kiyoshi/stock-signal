@@ -1926,6 +1926,8 @@ def save_market_regime_snapshot(
             "indicator_key": item.indicator_key,
             "label": item.label,
             "observation_date": item.observation_date.isoformat(),
+            "observed_at": item.observed_at.isoformat() if item.observed_at else None,
+            "previous_date": item.previous_date.isoformat() if item.previous_date else None,
             "value": item.value,
             "previous_value": item.previous_value,
             "change_value": item.change_value,
@@ -2016,6 +2018,12 @@ def load_latest_market_regime_snapshot(
             indicator_key=item["indicator_key"],
             label=item["label"],
             observation_date=date.fromisoformat(item["observation_date"]),
+            observed_at=(
+                datetime.fromisoformat(item["observed_at"]) if item.get("observed_at") else None
+            ),
+            previous_date=(
+                date.fromisoformat(item["previous_date"]) if item.get("previous_date") else None
+            ),
             value=float(item["value"]),
             previous_value=(
                 float(item["previous_value"]) if item.get("previous_value") is not None else None
@@ -2053,6 +2061,10 @@ def load_latest_market_regime_snapshot(
 def reset_database(database_url: str) -> None:
     """テスト用に全業務テーブルを空へ戻し、既定値を再作成する。"""
     table_names = [
+        "value_snapshots",
+        "value_forward",
+        "opportunity_days",
+        "shadow_days",
         "price_forecasts",
         "forecast_research_runs",
         "pattern_forecast_studies",

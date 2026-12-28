@@ -619,6 +619,7 @@ export function DashboardShell({ data }: { data: DashboardData }) {
     setChartRange(range);
   }
 
+  const fxSpot = data.marketEnvironment.observations.find((item) => item.key === "usdjpy_spot");
   const decision = analysis?.investment_decision;
   const stage = analysis?.position_entry ?? analysis?.transition_readiness;
   const latestBar = bars?.bars.at(-1);
@@ -651,16 +652,7 @@ export function DashboardShell({ data }: { data: DashboardData }) {
     </div>
     <div id="view-panel-forecast" role="tabpanel" aria-labelledby="view-tab-forecast"
       className="dashboard-view-panel" hidden={workspaceView !== "forecast"}>
-      {workspaceView === "forecast" && <ForecastDashboard onSelect={item => {
-        const known = candidateUniverse(data, 5).find(value => value.symbol === item.symbol && value.provider === item.provider);
-        const sameDate = known?.latest_trade_date === item.latest_date;
-        setTab("candidates"); setCandidateHorizon(5); setCandidateAction("all");
-        setQuery(""); setListFilters(defaultListFilters);
-        setHorizon(5); beginSelection({ ...known, ...item, latest_trade_date: item.latest_date,
-          data_age_days: sameDate ? known?.data_age_days : null,
-          freshness_status: sameDate ? known?.freshness_status : undefined,
-        }); switchWorkspaceView("analysis");
-      }} />}
+      {workspaceView === "forecast" && <ForecastDashboard />}
     </div>
     <div id="view-panel-analysis" role="tabpanel" aria-labelledby="view-tab-analysis"
       hidden={workspaceView !== "analysis"} className={`workspace${sidebarCollapsed ? " sidebar-is-collapsed" : ""}`}>
@@ -920,6 +912,28 @@ export function DashboardShell({ data }: { data: DashboardData }) {
             ))}
             {!data.marketEnvironment.reasons.length && (
               <span>{data.marketEnvironment.message}</span>
+            )}
+            {data.marketEnvironment.observations.length > 0 && (
+              <details>
+                <summary>米国株の日足とドル円の参考レート</summary>
+                {["spy", "qqq"].map((key) => {
+                  const item = data.marketEnvironment.observations.find((o) => o.key === key);
+                  return (
+                    <div key={key}>
+                      {key.toUpperCase()} 日足 {item?.change_percent != null
+                        ? `${item.change_percent.toFixed(2)}%（${item.observation_date}）`
+                        : "未取得"} ・時間外 未取得
+                    </div>
+                  );
+                })}
+                <div>
+                  ドル円（スコア対象外）{" "}
+                  {fxSpot?.observed_at
+                    ? `${fxSpot.value.toFixed(3)}円（${new Date(fxSpot.observed_at).toLocaleString("ja-JP", { timeZone: "Asia/Tokyo" })} JST）`
+                    : "未取得"}
+                </div>
+                {data.marketEnvironment.cautions.map((note) => <div key={note}>{note}</div>)}
+              </details>
             )}
           </div>
           <div className="market-environment-meta">

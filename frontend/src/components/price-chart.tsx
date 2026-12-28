@@ -16,6 +16,8 @@ import type { DailyBarsResponse } from "@/types/api";
 type Props = {
   payload: DailyBarsResponse;
   horizon: 5 | 20;
+  zone?: import("./value-panel").Zone|null;
+  historyOnly?: boolean;
   indicators: {
     movingAverage: boolean;
     rsi: boolean;
@@ -30,13 +32,13 @@ const movingAverageColors: Record<number, string> = {
   60: "#75549a",
 };
 
-export function PriceChart({ payload, horizon, indicators }: Props) {
+export function PriceChart({ payload, horizon, indicators, zone, historyOnly = false }: Props) {
   const containerRef = useRef<HTMLDivElement>(null);
   const chartRef = useRef<ReturnType<typeof createChart> | null>(null);
   const fullRangeRef = useRef({ from: 0, to: 0 });
   const [zoomPercent, setZoomPercent] = useState(100);
   const [showForecast, setShowForecast] = useState(true);
-  const forecast = payload.price_forecast;
+  const forecast = historyOnly ? undefined : payload.price_forecast;
   const forecastItem = forecast?.items.find((item) => item.horizon_days === horizon);
   const forecastPoint = forecastItem?.status === "validated" ? forecastItem.point : null;
   const forecastVisible = Boolean(showForecast && forecastPoint && forecast?.as_of_date &&
@@ -245,7 +247,7 @@ export function PriceChart({ payload, horizon, indicators }: Props) {
       if (chartRef.current === chart) chartRef.current = null;
       chart.remove();
     };
-  }, [payload, horizon, indicators, forecastVisible, forecastPoint, forecast]);
+  }, [payload, horizon, indicators, zone, forecastVisible, forecastPoint, forecast]);
 
   return (
     <div className="price-chart-shell">
@@ -255,7 +257,7 @@ export function PriceChart({ payload, horizon, indicators }: Props) {
         <button type="button" onClick={() => zoom(1.35)} aria-label="チャートを縮小" title="チャートを縮小">−</button>
         <button type="button" onClick={resetZoom}>全体</button>
       </div>
-      <div className="chart-forecast-summary">
+      {!historyOnly && <div className="chart-forecast-summary">
         <label><input type="checkbox" checked={showForecast} onChange={(event) => setShowForecast(event.target.checked)} /> 価格予測を重ねる（{horizon}営業日後）</label>
         {forecastPoint ? (
           <p>
@@ -269,7 +271,7 @@ export function PriceChart({ payload, horizon, indicators }: Props) {
           </p>
         ) : <p>{forecastMessages[forecastStatus] ?? "表示可能な価格予測がありません。"}</p>}
         <small>調整済み終値の分析情報です。予測区間の包含率は将来を保証せず、投資助言ではありません。</small>
-      </div>
+      </div>}
       <div ref={containerRef} className="price-chart" aria-label="日足チャート" />
     </div>
   );

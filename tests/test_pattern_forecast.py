@@ -16,6 +16,7 @@ from stock_signal.persistence.schema import pattern_forecasts
 from stock_signal.prediction.forecast import (
     Sample,
     build_samples,
+    calibration_error,
     chronological_split,
     distribution,
     fit,
@@ -223,3 +224,13 @@ def test_invalid_input_is_not_used_for_probabilities():
         forecast([replace(bars([100])[0], close=Decimal(150))])
     with pytest.raises(ValueError, match="調整済み"):
         walk_forward_study([replace(bars([100])[0], is_adjusted=False)])
+
+
+def test_calibration_boundary_counted_once():
+    assert calibration_error([0.6, 1.0], [False, True]) == pytest.approx(0.3)
+
+
+def test_three_day_samples_use_non_overlapping_three_day_windows(monkeypatch):
+    monkeypatch.setattr("stock_signal.prediction.forecast.forming_patterns", lambda _: [setup()])
+    samples = build_samples(bars([100] * 49), 3)
+    assert [s.index for s in samples] == [39, 42, 45]

@@ -2,8 +2,10 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from dataclasses import replace
-from datetime import UTC, date, datetime
+from datetime import UTC, date, datetime, timedelta
 from zoneinfo import ZoneInfo
+
+import exchange_calendars as calendars
 
 from stock_signal.database import (
     load_latest_market_regime_snapshot,
@@ -25,6 +27,16 @@ from stock_signal.providers.base import MarketEnvironmentProvider
 JST = ZoneInfo("Asia/Tokyo")
 
 
+def _last_us_sessions(at: datetime) -> tuple[date, date]:
+    """短縮取引と夏時間を含め、通常取引が終了した直近2営業日を返す。"""
+    calendar = calendars.get_calendar("XNYS")
+    day = at.astimezone(ZoneInfo("America/New_York")).date()
+    session = calendar.date_to_session(day, direction="previous")
+    if at < calendar.session_close(session):
+        session = calendar.previous_session(session)
+    return session.date(), calendar.previous_session(session).date()
+
+
 def _component_level(score: float, severe_at: float, caution_at: float) -> MarketRegime:
     if score >= severe_at:
         return MarketRegime.SEVERE
@@ -36,7 +48,7 @@ def _component_level(score: float, severe_at: float, caution_at: float) -> Marke
 class RuleBasedMarketRegimeEngine:
     """海外株・原油・金利・為替を固定ルールで寄り付き前警戒へ変換する。"""
 
-    version = "market-regime-v1.0.0"
+    version = "market-regime-v1.1.0"
     expected_indicators = frozenset({"spy", "qqq", "wti", "us10y", "usdjpy"})
 
     def evaluate(
@@ -45,17 +57,40 @@ class RuleBasedMarketRegimeEngine:
         *,
         decision_at: datetime,
     ) -> MarketRegimeSnapshot:
+        last, previous = _last_us_sessions(decision_at)
+        today = decision_at.astimezone(JST).date()
+
+        def fresh(item: MarketObservation) -> bool:
+            if item.indicator_key in {"spy", "qqq"}:
+                return item.observation_date == last and item.previous_date in {None, previous}
+            if item.indicator_key == "usdjpy_spot":
+                return (
+                    item.observed_at is not None
+                    and timedelta(0) <= decision_at - item.observed_at <= timedelta(minutes=30)
+                )
+            if item.indicator_key == "usdjpy":
+                local = decision_at.astimezone(ZoneInfo("America/New_York"))
+                day = local.date()
+                if local.hour < 17:
+                    day -= timedelta(days=1)
+                while day.weekday() >= 5:
+                    day -= timedelta(days=1)
+                return day <= item.observation_date <= decision_at.astimezone(UTC).date()
+            return 0 <= (today - item.observation_date).days <= 4
+
         by_key = {item.indicator_key: item for item in observations}
         usable = {
             key: item
             for key, item in by_key.items()
-            if 0 <= (decision_at.astimezone(JST).date() - item.observation_date).days <= 4
+            if fresh(item)
         }
         cautions = [
             f"{item.label}は{item.observation_date.isoformat()}時点のためスコアから除外しました"
             for item in by_key.values()
             if item.indicator_key not in usable
         ]
+        if "usdjpy_spot" not in usable:
+            cautions.append("30分以内のドル円参考レートは未取得です")
         coverage = len(self.expected_indicators & usable.keys()) / len(
             self.expected_indicators
         )
@@ -88,7 +123,10 @@ class RuleBasedMarketRegimeEngine:
             components=components,
             reasons=reasons,
             cautions=tuple(cautions),
-            observations=tuple(observations),
+            observations=tuple(
+                item for item in observations
+                if item.indicator_key != "usdjpy_spot" or fresh(item)
+            ),
             engine_version=self.version,
         )
 
@@ -196,8 +234,8 @@ class MarketEnvironmentService:
         self.now = now or (lambda: datetime.now(UTC))
 
     def run(self) -> MarketRegimeSnapshot:
-        current = self.now()
         observations = list(self.provider.fetch_market_environment())
+        current = self.now()
         snapshot = self.engine.evaluate(observations, decision_at=current)
         save_market_regime_snapshot(self.database_url, snapshot)
         return snapshot
@@ -293,6 +331,7 @@ def market_regime_as_dict(
                 "key": item.indicator_key,
                 "label": item.label,
                 "observation_date": item.observation_date.isoformat(),
+                "observed_at": item.observed_at.isoformat() if item.observed_at else None,
                 "value": item.value,
                 "previous_value": item.previous_value,
                 "change_value": item.change_value,

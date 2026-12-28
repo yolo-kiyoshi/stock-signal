@@ -150,6 +150,7 @@ export type MarketEnvironment = {
     key: string;
     label: string;
     observation_date: string;
+    observed_at?: string | null;
     value: number;
     previous_value: number | null;
     change_value: number | null;

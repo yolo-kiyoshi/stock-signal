@@ -60,6 +60,11 @@ export function ForecastStudyView({ symbol, provider, initialHorizon = 3 }: { sy
                 <b>{percent(rate)}</b>{rate != null && <div className="forecast-return-axis" aria-hidden="true"><span style={{ left: `${rate < 0 ? 50 - width : 50}%`, width: `${width}%`, background: rate < 0 ? "var(--red)" : "var(--green)" }} /></div>}
               </td><td>{percent(value.worst_adverse_percent)}</td></tr>;
             })}</tbody></table></div>
+          {group.grades && <details><summary>形成時の区分別バックテスト</summary>
+            <p>同じ形状の検証済み予測を使い、翌日始値から無効化または満期までを集計。過去の財務・資金条件がないため、テクニカル購入候補は除きます。複数形状は別集計です。</p>
+            {Object.keys(group.grades).length === 0 && <p>集計できる実績がありません。</p>}
+            {Object.entries(group.grades).map(([key, v]) => <p key={key}>{key} ／ {v.count}件 ／ 勝率 {(v.win_rate*100).toFixed(1)}% ／ 平均純損益率 {percent(v.mean)} ／ 最大逆行 {percent(v.worst)}</p>)}
+          </details>}
           <div className="forecast-study-metrics">
             <span>突破までの先行日数 <b>{group.mean_lead_days == null ? "—" : `${group.mean_lead_days.toFixed(1)}日`}</b></span>
             <span>{data.report?.signal_target === "held_breakout" ? "維持に至らなかった割合" : "シグナル中の未成立率"} <b>{group.false_positive_rate == null ? "—" : `${(group.false_positive_rate * 100).toFixed(1)}%`}</b></span>

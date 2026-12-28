@@ -10,6 +10,7 @@ from typing import cast
 from uuid import uuid4
 
 from stock_signal.analysis.decision import LongOnlyDecisionPolicy
+from stock_signal.analysis.divergence import detect_rsi_divergence
 from stock_signal.analysis.engine import RuleBasedAnalysisEngine
 from stock_signal.analysis.service import AnalysisService
 from stock_signal.config import Settings, plan_history_start
@@ -156,6 +157,24 @@ class DailyBatchRunner:
                 )
                 item_results.append(forecast_result)
                 record_pipeline_item(self.settings.database_url, run_id, forecast_result)
+                from stock_signal.prediction.dashboard import forecast_dashboard
+                from stock_signal.prediction.opportunity_store import record
+                from stock_signal.prediction.shadow import enabled
+
+                if forecast_result.status == "success" and screen_result.status == "success":
+                    dashboard = forecast_dashboard(self.settings.database_url)
+                    record(self.settings.database_url, dashboard["items"])
+
+                if any(r.symbol == "@MARKET" for r in reference_results) and enabled(
+                    self.settings.database_url
+                ):
+                    shadow = self._shadow_result(reference_results)
+                    item_results.append(shadow)
+                    record_pipeline_item(self.settings.database_url, run_id, shadow)
+                value = self._value_result(reference_results)
+                if value:
+                    item_results.append(value)
+                    record_pipeline_item(self.settings.database_url, run_id, value)
                 status = self._overall_status(item_results)
                 finish_pipeline_run(
                     self.settings.database_url,
@@ -175,6 +194,65 @@ class DailyBatchRunner:
                 )
                 raise
             return BatchResult(run_id, status, tuple(item_results))
+
+    def _shadow_result(self, references):
+        """並行検証での失敗は日次の本番分析から分離する。"""
+        from stock_signal.prediction.shadow import refresh, summary
+
+        try:
+            if any(r.status=="failed" and r.symbol in {"@MARKET","@TOPIX","@MASTER"}
+                   for r in references):
+                raise ValueError("市場同期未完了")
+            added=refresh(self.settings.database_url)
+            stats=summary(self.settings.database_url)
+            return BatchItemResult("@SHADOW5","jquants","success" if added else "no_updates",
+                                   upserted=int(added),analysis_summary=stats)
+        except Exception as exc:
+            return BatchItemResult("@SHADOW5","jquants","failed",
+                                   error_message=f"並行予測の更新失敗（{type(exc).__name__}）")
+
+    def shadow_daily(self, sync=False):
+        """全市場とTOPIXだけを必要に応じて同期し、5営業日の並行検証を更新する。"""
+        from stock_signal.prediction.shadow import enabled
+
+        if not enabled(self.settings.database_url):
+            raise ValueError("並行検証の対象モデルがDBに登録されていません")
+        with BatchDatabaseLock(self.settings.database_url):
+            references=[]
+            if sync:
+                providers={}
+                references=self._sync_market_universe(providers)
+                if not references or "jquants" not in providers:
+                    raise ValueError("全市場の同期設定を確認してください")
+                references.append(self._sync_topix(providers["jquants"]))
+            result = self._shadow_result(references)
+            if sync and result.status != "failed":
+                value = self._value_result(references)
+                if value and value.status == "failed":
+                    return value
+            return result
+
+    def _value_result(self, references):
+        """初回集計済みの環境で市場同期後に日次判定を更新する。"""
+        if not {"@MARKET", "@TOPIX"} <= {
+            r.symbol for r in references if r.status in {"success", "no_updates"}
+        }:
+            return None
+        from sqlalchemy import select
+
+        from stock_signal.persistence.engine import get_engine
+        from stock_signal.persistence.schema import value_snapshots
+        from stock_signal.prediction.value_store import refresh
+
+        url = self.settings.database_url
+        try:
+            with get_engine(url).connect() as conn:
+                if not conn.scalar(select(value_snapshots.c.as_of).limit(1)):
+                    return None
+            return BatchItemResult("@VALUE", "jquants", "success", upserted=refresh(url))
+        except Exception as exc:
+            return BatchItemResult("@VALUE", "jquants", "failed",
+                                   error_message=f"押し目判定の更新失敗（{type(exc).__name__}）")
 
     def _sync_financials(
         self, symbol: str, providers: dict[str, MarketDataProvider]
@@ -411,6 +489,9 @@ class DailyBatchRunner:
                                     asdict(result.market_gate_diagnostic)
                                     if result.market_gate_diagnostic is not None else None
                                 ),
+                                "bullish_divergence": any(
+                                    d.direction=="bullish" for d in detect_rsi_divergence(bars)
+                                ) if horizon==5 else False,
                                 "entry_strategy": decision.entry_strategy,
                                 "entry_diagnostics": (
                                     asdict(result.entry_diagnostics)

@@ -1,6 +1,7 @@
 """保存済みの先行分析を一覧化し、日次更新の処理結果を集計する。"""
 
 from collections import Counter
+from datetime import date, timedelta
 
 from sqlalchemy import and_, func, select
 
@@ -10,8 +11,10 @@ from stock_signal.database import (
     list_watchlist_items,
     load_daily_bars,
 )
+from stock_signal.domain.analysis import ANALYSIS_ENGINE_VERSION
 from stock_signal.domain.batch import BatchItemResult
 from stock_signal.persistence.engine import get_engine
+from stock_signal.persistence.schema import analysis_snapshots as snapshots
 from stock_signal.persistence.schema import daily_bars, instruments, pattern_forecasts
 from stock_signal.prediction.decision import (
     AVOID_RISK_MIN,
@@ -21,6 +24,8 @@ from stock_signal.prediction.decision import (
     classify_forecast,
 )
 from stock_signal.prediction.forecast import VERSION
+from stock_signal.prediction.opportunity import classify
+from stock_signal.prediction.opportunity_store import history
 from stock_signal.prediction.price_store import save_price_forecast
 from stock_signal.prediction.store import load_or_create_forecast
 
@@ -121,6 +126,54 @@ def forecast_dashboard(database_url: str) -> dict:
         reference_dates[provider] = max(
             reference_dates.get(provider, row["latest_date"]), row["latest_date"]
         )
+    with get_engine(database_url).connect() as conn:
+        from stock_signal.prediction.value_forward import summary as forward_summary
+        from stock_signal.prediction.value_store import load as load_values
+
+        values, generated, study = (
+            load_values(conn, reference_dates["jquants"])
+            if "jquants" in reference_dates else ({}, None, None)
+        )
+        forward = (
+            forward_summary(conn, reference_dates["jquants"])
+            if "jquants" in reference_dates else {}
+        )
+        archive = {key: history(conn, key, day) for key, day in reference_dates.items()}
+        data = snapshots.c.analysis_json
+        fields = (
+            "summary",
+            "entry_strategy",
+            "entry_stage",
+            "bullish_divergence",
+            "transition_readiness",
+            "execution_stop_price",
+            "expected_target_price",
+            "swing_pullback",
+            "research",
+        )
+        technical = {}
+        for r in conn.execute(
+            select(
+                snapshots.c.symbol,
+                snapshots.c.provider,
+                snapshots.c.as_of_date,
+                snapshots.c.action,
+                snapshots.c.direction,
+                *(data[k].label(k) for k in fields),
+            ).where(
+                snapshots.c.horizon_days == 5,
+                snapshots.c.as_of_date >= date.today() - timedelta(days=4),
+                func.coalesce(
+                    data["research"]["financials"]["bps_reference"]["valid_until"].astext,
+                    "9999-12-31",
+                )
+                >= date.today().isoformat(),
+                data["engine_version"].astext == ANALYSIS_ENGINE_VERSION,
+                func.coalesce(data["research_stale"].astext, "false") != "true",
+            )
+        ).mappings():
+            if r["as_of_date"] == reference_dates.get(r["provider"]):
+                technical[r["provider"], r["symbol"], r["as_of_date"]] = r
     items = []
     for row in rows:
         forecast = public_forecast(row["forecast_json"])
@@ -133,26 +186,51 @@ def forecast_dashboard(database_url: str) -> dict:
                 or row["latest_date"] < reference_dates[row["provider"]]
             )
         )
+        decisions = {}
+        dates, past, stats = archive[row["provider"]]
+        analysis = technical.get((row["provider"], row["symbol"], row["latest_date"]))
+        for h in (3, 5):
+            d = classify_forecast(forecast, h, stale=stale)
+            setup = next(
+                (
+                    s
+                    for s in (forecast or {}).get("items", [])
+                    if d["evaluated"]
+                    and s["horizon_days"] == h
+                    and s.get("name") == d["pattern_name"]
+                ),
+                {},
+            )
+            view = classify(d, setup, analysis)
+            view["history"] = [
+                {"date": str(dt), "grade": past.get((h, dt), {}).get(row["symbol"])} for dt in dates
+            ]
+            decisions[str(h)] = {**d, "view": view}
         items.append(
             {
                 "symbol": row["symbol"],
                 "provider": row["provider"],
                 "display_name": row["display_name"] or row["symbol"],
                 "latest_date": latest_date,
+                "value": values.get(row["symbol"]) if (
+                    generated and row["provider"] == "jquants"
+                    and row["latest_date"] == reference_dates["jquants"]
+                    and row["retrieved_at"] <= generated
+                ) else None,
                 "forecast": forecast,
                 "stale": stale,
                 "status": "stale" if stale else forecast_status(forecast),
                 "generated_at": row["created_at"].isoformat() if row["created_at"] else None,
-                "decisions": {
-                    str(horizon): classify_forecast(forecast, horizon, stale=stale)
-                    for horizon in (3, 5)
-                },
+                "decisions": decisions,
             }
         )
     return {
         "items": items,
         "counts": dict(Counter(item["status"] for item in items)),
         "total": len(items),
+        "value_forward": forward,
+        "value_study": study,
+        "performance": {key: value[2] for key, value in archive.items()},
         "version": VERSION,
         "decision_counts": {
             str(horizon): {

@@ -2,14 +2,17 @@ from __future__ import annotations
 
 import time
 from collections.abc import Callable, Mapping
-from datetime import date
+from contextlib import suppress
+from datetime import UTC, date, datetime
 from decimal import Decimal, InvalidOperation
+from math import isfinite
 from typing import Any
 
 from stock_signal.domain.market_data import DailyBar, SymbolMatch
 from stock_signal.domain.market_environment import MarketObservation
 from stock_signal.providers.base import (
     MarketDataAuthenticationError,
+    MarketDataError,
     MarketDataProvider,
     MarketDataRateLimitError,
     MarketDataResponseError,
@@ -31,7 +34,9 @@ class AlphaVantageProvider(MarketDataProvider):
         http_client: JsonHttpClient | None = None,
         sleep: Callable[[float], None] = time.sleep,
         minimum_request_interval: float = 0.0,
+        include_fx_spot: bool = False,
     ) -> None:
+        self._include_fx_spot = include_fx_spot
         self._api_key = api_key.strip() if api_key else None
         self._base_url = base_url
         self._timeout_seconds = timeout_seconds
@@ -41,7 +46,7 @@ class AlphaVantageProvider(MarketDataProvider):
         self._minimum_request_interval = minimum_request_interval
 
     def fetch_market_environment(self) -> list[MarketObservation]:
-        """米国市場終了後に、寄り付き前判定用の5指標を取得する。"""
+        """寄り付き前判定用の日次指標と任意の参考レートを取得する。"""
         requests = (
             ("spy", "S&P 500 ETF", "USD", "TIME_SERIES_DAILY", "SPY"),
             ("qqq", "NASDAQ 100 ETF", "USD", "TIME_SERIES_DAILY", "QQQ"),
@@ -67,6 +72,7 @@ class AlphaVantageProvider(MarketDataProvider):
                         observation_date=values[-1][0],
                         value=values[-1][1],
                         previous_value=values[-2][1],
+                        previous_date=values[-2][0],
                         unit=unit,
                         source="Alpha Vantage",
                     )
@@ -75,7 +81,32 @@ class AlphaVantageProvider(MarketDataProvider):
                 self._sleep(self._minimum_request_interval)
         if not observations:
             raise MarketDataResponseError("寄り付き前の外部指標を取得できませんでした")
+        if self._include_fx_spot:
+            if self._minimum_request_interval > 0:
+                self._sleep(self._minimum_request_interval)
+            # 参考値の欠損で日次判定を止めない。
+            with suppress(MarketDataError, KeyError, TypeError, ValueError, OverflowError):
+                observations.append(self._fx_spot())
         return observations
+
+    def _fx_spot(self) -> MarketObservation:
+        payload = self._request({
+            "function": "CURRENCY_EXCHANGE_RATE",
+            "from_currency": "USD",
+            "to_currency": "JPY",
+        })
+        quote = payload["Realtime Currency Exchange Rate"]
+        if quote["7. Time Zone"] != "UTC":
+            raise ValueError("ドル円の時刻がUTCではありません")
+        stamp = datetime.strptime(quote["6. Last Refreshed"], "%Y-%m-%d %H:%M:%S")
+        rate = float(quote["5. Exchange Rate"])
+        if not isfinite(rate) or rate <= 0:
+            raise ValueError("ドル円レートが不正です")
+        return MarketObservation(
+            indicator_key="usdjpy_spot", label="ドル円（参考）",
+            observation_date=stamp.date(), observed_at=stamp.replace(tzinfo=UTC),
+            value=rate, previous_value=None, unit="JPY", source="Alpha Vantage",
+        )
 
     def _fetch_environment_values(
         self,

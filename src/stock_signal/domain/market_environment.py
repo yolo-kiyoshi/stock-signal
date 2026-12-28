@@ -25,6 +25,8 @@ class MarketObservation:
     previous_value: float | None
     unit: str
     source: str
+    observed_at: datetime | None = None
+    previous_date: date | None = None
 
     @property
     def change_value(self) -> float | None:

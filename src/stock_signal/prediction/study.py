@@ -1,9 +1,12 @@
 """先行分析と実績確認のウォークフォワード比較。注文は行わない。"""
 
+from collections import defaultdict
 from collections.abc import Sequence
+from dataclasses import asdict
 from math import isfinite
 from statistics import fmean
 
+from stock_signal.analysis.divergence import detect_rsi_divergence
 from stock_signal.analysis.engine import RuleBasedAnalysisEngine
 from stock_signal.domain.analysis import AnalysisContext, InvestmentAction
 from stock_signal.domain.market_data import DailyBar
@@ -17,6 +20,7 @@ from stock_signal.prediction.forecast import (
     fit,
     validate_history,
 )
+from stock_signal.prediction.opportunity import classify
 
 
 def trade_outcome(
@@ -72,6 +76,7 @@ def walk_forward_study(
                     "forming_with_forecast",
                 )
             }
+            observations = defaultdict(list)
             predictions = []
             leads = []
             false_signals = 0
@@ -94,6 +99,7 @@ def walk_forward_study(
                                 {
                                     "horizon_days": horizon,
                                     "status": "validated",
+                                    "metrics": metrics,
                                     "name": sample.pattern.name,
                                     "kind": sample.pattern.kind,
                                     "probabilities": dict(
@@ -126,6 +132,30 @@ def walk_forward_study(
                             market_bars=tuple(b for b in market_bars if b.trade_date <= date)
                         ),
                     )
+                    if index == sample.index and decision and trade:
+                        technical = result.investment_decision
+                        analysis = {
+                            "action": technical.action.value,
+                            "entry_stage": technical.entry_stage.value,
+                            "direction": result.direction.value,
+                            "summary": technical.summary,
+                            "transition_readiness": asdict(result.transition_readiness)
+                            if result.transition_readiness
+                            else {},
+                            "swing_pullback": asdict(result.swing_pullback)
+                            if result.swing_pullback
+                            else {},
+                            "bullish_divergence": any(
+                                d.direction == "bullish"
+                                for d in detect_rsi_divergence(ordered[: index + 1])
+                            ),
+                        }
+                        view = classify(decision, asdict(sample.pattern), analysis)
+                        if (
+                            view["grade"] != "N"
+                            and technical.action is not InvestmentAction.BUY_CANDIDATE
+                        ):
+                            observations[view["grade"]].append(trade)
                     if result.investment_decision.action is InvestmentAction.BUY_CANDIDATE:
                         trade = trade_outcome(
                             ordered[index + 1 : sample.end + 1],
@@ -140,6 +170,15 @@ def walk_forward_study(
                     "pattern": kind,
                     "horizon_days": horizon,
                     "setup_count": len(relevant),
+                    "grades": {
+                        g: {
+                            "count": len(v),
+                            "win_rate": fmean(t["net_return_percent"] > 0 for t in v),
+                            "mean": fmean(t["net_return_percent"] for t in v),
+                            "worst": min(t["maximum_adverse_percent"] for t in v),
+                        }
+                        for g, v in observations.items()
+                    },
                     "forecast_count": evaluated,
                     "alert_count": alerts,
                     "false_positive_rate": false_signals / alerts if alerts else None,

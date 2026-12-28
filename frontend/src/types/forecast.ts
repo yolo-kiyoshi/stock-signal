@@ -2,7 +2,16 @@ import type { AnalysisResponse, InstrumentListItem } from "./api";
 
 export type ForecastAction = "buy_candidate" | "watch" | "avoid_new_buy";
 export type ForecastHorizon = "3" | "5";
+export type Grade = "S" | "A" | "B" | "C" | "D" | "E" | "F" | "N";
+export type Opportunity = {
+  grade: Grade; strategy: string; rating: string; reason: string; next_step: string;
+  price: number | null; trigger: number | null; stop: number | null; target: number | null;
+  rr: number | null; loss: number | null; growth: boolean;
+  history: { date: string; grade: Grade | null }[];
+};
+export type GradeStats = { n: number; wins: number; net: number; worst: number; tracked: number; promoted: number };
 export type ForecastDecision = {
+  view?: Opportunity;
   action: ForecastAction;
   evaluated: boolean;
   horizon_days: number;
@@ -17,6 +26,7 @@ export type ForecastDecision = {
 };
 
 export type ForecastRow = InstrumentListItem & {
+  value?: import("@/components/value-panel").ValueProfile|null;
   decisions: Record<ForecastHorizon, ForecastDecision>;
   latest_date: string;
   generated_at: string | null;
@@ -26,6 +36,9 @@ export type ForecastRow = InstrumentListItem & {
 };
 
 export type ForecastDashboardResponse = {
+  value_forward?: import("@/components/value-study").ForwardReport;
+  value_study?: import("@/components/value-study").ValueReport|null;
+  performance?: Record<string, Record<ForecastHorizon, Partial<Record<Grade, GradeStats>>>>;
   decision_counts: Record<ForecastHorizon, Record<ForecastAction, number>>;
   pending_counts: Record<ForecastHorizon, number>;
   decision_policy: { version: string; buy_hold_min: number; buy_risk_max: number; avoid_risk_min: number };
@@ -47,6 +60,7 @@ export type ForecastStudyResponse = {
     groups: Array<{
       pattern: string;
       horizon_days: number;
+      grades?: Record<string, { count: number; win_rate: number; mean: number; worst: number }>;
       setup_count: number;
       forecast_count: number;
       alert_count: number;

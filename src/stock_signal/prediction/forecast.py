@@ -9,7 +9,7 @@ from statistics import fmean
 from stock_signal.domain.market_data import DailyBar
 from stock_signal.prediction.patterns import FormingPattern, forming_patterns
 
-VERSION = "pattern-frequency-v1"
+VERSION = "pattern-frequency-v2"
 OUTCOMES = ("held_breakout", "failed_breakout", "invalidated_first", "no_event")
 
 
@@ -29,7 +29,7 @@ def validate_history(bars: Sequence[DailyBar]) -> None:
 
 @dataclass(frozen=True)
 class Sample:
-    """同じ形状の近接観測を5本以上離した学習例。"""
+    """同じ形状の観測を予測期間以上離した学習例。"""
 
     index: int
     end: int
@@ -52,7 +52,7 @@ def label(pattern: FormingPattern, future: Sequence[DailyBar]) -> tuple[int, int
 
 
 def build_samples(bars: Sequence[DailyBar], horizon: int) -> list[Sample]:
-    """未来5本をまたぐ重複を抑え、ラベルが確定した例だけを収集する。"""
+    """同じ形状の予測期間の重複を避け、ラベルが確定した例だけを収集する。"""
     if horizon not in (3, 5):
         raise ValueError("予測期間は3または5営業日です")
     samples = []
@@ -63,7 +63,7 @@ def build_samples(bars: Sequence[DailyBar], horizon: int) -> list[Sample]:
                 continue
             outcome, day = label(pattern, bars[index + 1 : index + horizon + 1])
             samples.append(Sample(index, index + horizon, pattern, outcome, day))
-            next_index[pattern.kind] = index + 5
+            next_index[pattern.kind] = index + horizon
     return samples
 
 
@@ -102,6 +102,14 @@ def brier(probabilities: Sequence[Sequence[float]], samples: Sequence[Sample]) -
     )
 
 
+def calibration_error(predicted: Sequence[float], observed: Sequence[bool]) -> float:
+    """各予測を幅20ポイントの区間に一度だけ数え、加重平均絶対誤差を返す。"""
+    residuals = [0.0] * 5
+    for probability, event in zip(predicted, observed, strict=True):
+        residuals[min(int(probability * 5), 4)] += probability - event
+    return sum(map(abs, residuals)) / len(predicted)
+
+
 def fit(samples: Sequence[Sample]) -> tuple[dict | None, dict, list[Sample]]:
     """未使用期間で基準頻度との比較と成立確率の校正誤差を検証する。"""
     train, calibration, test = chronological_split(samples)
@@ -131,22 +139,21 @@ def fit(samples: Sequence[Sample]) -> tuple[dict | None, dict, list[Sample]]:
         )
     model["weight"] = min(losses)[1]
     probabilities = [distribution(model, s.pattern) for s in test]
-    error = 0.0
-    for lower in (0.0, 0.2, 0.4, 0.6, 0.8):
-        group = [
-            (sum(p[:2]), int(s.outcome < 2))
-            for p, s in zip(probabilities, test, strict=True)
-            if lower <= sum(p[:2]) and (sum(p[:2]) < lower + 0.2 or lower == 0.8)
-        ]
-        if group:
-            error += len(group) / len(test) * abs(fmean(p - y for p, y in group))
+    breakout = [sum(p[:2]) for p in probabilities]
+    held = [p[0] for p in probabilities]
+    risk = [sum(p[1:3]) for p in probabilities]
+    error = calibration_error(breakout, [s.outcome < 2 for s in test])
+    hold_error = calibration_error(held, [s.outcome == 0 for s in test])
+    risk_error = calibration_error(risk, [s.outcome in (1, 2) for s in test])
     score = brier(probabilities, test)
     baseline = brier([model["prior"]] * len(test), test)
     metrics.update(
         brier=score,
         baseline_brier=baseline,
         breakout_calibration_error=error,
-        eligible=score < baseline and error <= 0.15,
+        hold_calibration_error=hold_error,
+        risk_calibration_error=risk_error,
+        eligible=score < baseline - 1e-12 and error <= 0.15,
         tested_through_index=max(s.end for s in test),
     )
     return model, metrics, test

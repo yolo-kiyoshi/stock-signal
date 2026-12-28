@@ -224,3 +224,65 @@ def test_alpha_vantage_fails_when_all_indicators_are_unavailable() -> None:
 
     with pytest.raises(MarketDataResponseError, match="外部指標"):
         provider.fetch_market_environment()
+
+
+@pytest.mark.parametrize(
+    ("moment", "last"),
+    [
+        ("2026-07-07T08:30:00+09:00", "2026-07-06"),
+        ("2026-12-21T08:30:00+09:00", "2026-12-18"),
+        ("2026-11-27T17:59:00+00:00", "2026-11-25"),
+        ("2026-11-27T18:00:00+00:00", "2026-11-27"),
+        ("2026-07-06T20:00:00+00:00", "2026-07-06"),
+        ("2026-12-22T20:59:00+00:00", "2026-12-21"),
+    ],
+)
+def test_us_close(moment, last):
+    from stock_signal.market_environment import _last_us_sessions
+
+    assert _last_us_sessions(datetime.fromisoformat(moment))[0] == date.fromisoformat(last)
+
+
+@pytest.mark.parametrize("minutes", [-1, 0, 30, 31])
+def test_spot_reference(minutes, database_url):
+    from datetime import timedelta
+
+    now = datetime(2026, 9, 1, 23, 30, tzinfo=UTC)
+    stamp = now - timedelta(minutes=minutes)
+    quote = {"Realtime Currency Exchange Rate": {
+        "5. Exchange Rate": "152.1",
+        "6. Last Refreshed": stamp.strftime("%Y-%m-%d %H:%M:%S"),
+        "7. Time Zone": "UTC",
+    }}
+    provider = AlphaVantageProvider("test", http_client=FakeHttpClient([quote]))
+    items = [*_severe_snapshot().observations, provider._fx_spot()]
+    engine = RuleBasedMarketRegimeEngine()
+    result = engine.evaluate(items, decision_at=now)
+    assert result.risk_score == _severe_snapshot().risk_score
+    assert result.coverage_ratio == 1
+    save_market_regime_snapshot(database_url, result)
+    loaded = load_latest_market_regime_snapshot(database_url, on_or_before=result.decision_date)
+    stamps = [x.observed_at for x in loaded.observations if x.indicator_key == "usdjpy_spot"]
+    assert stamps == ([stamp] if 0 <= minutes <= 30 else [])
+
+
+def test_stale_daily_quotes_are_excluded():
+    result = RuleBasedMarketRegimeEngine().evaluate(
+        list(_severe_snapshot().observations),
+        decision_at=datetime(2026, 9, 2, 23, 30, tzinfo=UTC),
+    )
+    assert result.coverage_ratio == 0.4
+    assert {item.key for item in result.components} == {"oil", "us_yield"}
+
+
+def test_optional_spot_failure_preserves_daily_data():
+    equity = {"Time Series (Daily)": {
+        "2026-09-01": {"4. close": "99"},
+        "2026-08-31": {"4. close": "100"},
+    }}
+    client = FakeHttpClient([equity, {}, {}, {}, {}, {"Note": "rate limit"}])
+    provider = AlphaVantageProvider("test", http_client=client, include_fx_spot=True)
+    observations = provider.fetch_market_environment()
+    assert not client.responses
+    assert [item.indicator_key for item in observations] == ["spy"]
+    assert observations[0].previous_date == date(2026, 8, 31)
