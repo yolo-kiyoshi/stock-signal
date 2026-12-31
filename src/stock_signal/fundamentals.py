@@ -101,6 +101,71 @@ def _forecast_history(visible: list[dict], as_of: date) -> tuple[list, list[str]
     return forecasts, list(dict.fromkeys(events))
 
 
+def _comparable_report(reports: list[dict], latest: dict) -> dict:
+    for r in reversed(reports):
+        if r.get("CurPerType") != latest.get("CurPerType") or r["DocType"] != latest["DocType"]:
+            continue
+        try:
+            distance = (
+                date.fromisoformat(latest["CurPerEn"]) - date.fromisoformat(r["CurPerEn"])
+            ).days
+            duration = (
+                date.fromisoformat(latest["CurPerEn"]) - date.fromisoformat(latest["CurPerSt"])
+            ).days
+            old_duration = (
+                date.fromisoformat(r["CurPerEn"]) - date.fromisoformat(r["CurPerSt"])
+            ).days
+        except (ValueError, KeyError):
+            continue
+        if 350 <= distance <= 380 and abs(duration - old_duration) <= 7:
+            return r
+    return {}
+
+
+def _op_acceleration(reports: list[dict], latest: dict, growth: float | None) -> float | None:
+    """連続した決算の累計営業利益の前年同期比を比較する。"""
+    prior_type = {"1Q": "FY", "2Q": "1Q", "3Q": "2Q", "FY": "3Q"}.get(latest.get("CurPerType"))
+    if growth is None or not prior_type:
+        return None
+    suffix = latest["DocType"].partition("FinancialStatements")[2]
+    previous = max((
+        r for r in reports if r.get("CurPerType") == prior_type
+        and r["DocType"].partition("FinancialStatements")[2] == suffix
+        and r.get("CurPerEn", "") < latest["CurPerEn"]
+    ), key=lambda r: (r.get("CurPerEn", ""), r["DiscDate"], r.get("DiscTime", ""), r["DiscNo"]),
+        default=None)
+    if not previous:
+        return None
+    try:
+        days = (date.fromisoformat(latest["CurPerEn"])
+                - date.fromisoformat(previous["CurPerEn"])).days
+    except (KeyError, ValueError):
+        return None
+    if not 75 <= days <= 105:
+        return None
+    prior = _comparable_report(reports, previous)
+    if any(r.get(k) == "true" for r in (previous, prior, _comparable_report(reports, latest))
+           for k in ("RetroRst", "SigChgInC")):
+        return None
+    current_op, old_op = number(previous.get("OP")), number(prior.get("OP"))
+    if current_op is None or old_op is None or old_op <= 0:
+        return None
+    return growth - (current_op / old_op - 1) * 100
+
+
+def growth_pullback_eligible(financials: dict) -> bool:
+    """新経路だけに、確認済みの増益・加速・直近の上方修正を要求する。"""
+    metrics = financials["metrics"]
+    return (
+        financials["status"] == "reviewed" and financials["event_status"] != "hold"
+        and all(metrics.get(k) is not None and metrics[k] > 0 for k in (
+            "op_yoy_percent", "op_acceleration_pp", "forecast_op_revision_percent",
+        ))
+        and metrics.get("forecast_op_revision_age_days") is not None
+        and 0 < metrics["forecast_op_revision_age_days"] <= 30
+    )
+
+
 def evaluate_financials(
     records: list[dict], as_of: date, price: float | None, *, split_since_report: bool = False,
     capital_events: list[str] | None = None, coverage_start: date | None = None,
@@ -142,25 +207,7 @@ def evaluate_financials(
     result["disclosed_date"] = latest["DiscDate"]
     age = (as_of - date.fromisoformat(latest["DiscDate"])).days
     result["status"] = "stale" if age > 150 else "partial"
-    previous = []
-    for r in reports:
-        if r.get("CurPerType") != latest.get("CurPerType") or r["DocType"] != latest["DocType"]:
-            continue
-        try:
-            distance = (
-                date.fromisoformat(latest["CurPerEn"]) - date.fromisoformat(r["CurPerEn"])
-            ).days
-            duration = (
-                date.fromisoformat(latest["CurPerEn"]) - date.fromisoformat(latest["CurPerSt"])
-            ).days
-            old_duration = (
-                date.fromisoformat(r["CurPerEn"]) - date.fromisoformat(r["CurPerSt"])
-            ).days
-        except (ValueError, KeyError):
-            continue
-        if 350 <= distance <= 380 and abs(duration - old_duration) <= 7:
-            previous.append(r)
-    prior = previous[-1] if previous else {}
+    prior = _comparable_report(reports, latest)
     metrics = result["metrics"]
     for key, label in [
         ("Sales", "sales_yoy_percent"),
@@ -174,6 +221,7 @@ def evaluate_financials(
             if current is not None and old is not None and old > 0
             else None
         )
+    metrics["op_acceleration_pp"] = _op_acceleration(reports, latest, metrics["op_yoy_percent"])
     sales, op, profit = (number(latest.get(k)) for k in ("Sales", "OP", "NP"))
     metrics["operating_margin_percent"] = (
         op / sales * 100 if op is not None and sales and sales > 0 else None
@@ -198,10 +246,15 @@ def evaluate_financials(
     forecast = matching[-1] if matching else None
     metrics["forecast_per"] = None
     metrics["forecast_op_revision_percent"] = None
+    metrics["forecast_op_revision_age_days"] = None
     if forecast:
         r, end, forecast_op, eps, revision = forecast
         metrics["forecast_fiscal_year_end"] = end
         metrics["forecast_op_revision_percent"] = revision
+        if revision is not None and revision != 0:
+            metrics["forecast_op_revision_age_days"] = (
+                as_of - date.fromisoformat(r["DiscDate"])
+            ).days
         if price and eps and eps > 0 and not split_since_report:
             metrics["forecast_per"] = price / eps
     from stock_signal.bps import resolve_bps

@@ -13,6 +13,7 @@ from stock_signal.analysis.strategy_study import (
     StrategyStudyService,
     StudyPlan,
     event_metrics,
+    exit_scenarios,
     write_study_report,
 )
 from stock_signal.cli import main
@@ -65,6 +66,33 @@ def test_costs_apply_to_entry_and_exit_not_just_return_subtraction():
     assert metrics["mae_percent"] == -4
     missing = event_metrics(replace(outcome, market_return_percent=None), 0)
     assert missing["net_excess_return_percent"] is None
+
+
+def test_exits_distinguish_opening_gaps_from_intraday_ambiguity():
+    path = make_bars([100, 100, 120])
+    path[1] = replace(path[1], low=Decimal("90"), high=Decimal("110"))
+    outcomes = exit_scenarios(path, 95, 105, 10, {})
+    assert outcomes["stop_first"]["net_return_percent"] == pytest.approx(
+        (95 * .999 / (100 * 1.001) - 1) * 100
+    )
+    assert outcomes["target_first"]["exit_price"] == 105
+    assert outcomes["exclude_ambiguous"] == {"status": "ambiguous"}
+    for price in (90, 110):
+        path[1] = replace(path[1], open=Decimal(price))
+        outcomes = exit_scenarios(path, 95, 105, 0, {b.trade_date: b for b in path})
+        assert all(r["exit_price"] == price and r["net_excess_return_percent"] == pytest.approx(0)
+                   for r in outcomes.values())
+    skipped = exit_scenarios(path[1:], 95, 105, 0, {})
+    assert skipped["stop_first"]["status"] == "entry_outside_levels"
+
+
+def test_exits_stop_at_first_hit_or_expire():
+    for prices, reason, price in [
+        ([100, 104, 90], "target", 105), ([100, 96, 115], "stop", 95),
+        ([100, 101, 102], "expiry", 102),
+    ]:
+        rows = exit_scenarios(make_bars(prices), 95, 105, 10, {})
+        assert all(r["reason"] == reason and r["exit_price"] == price for r in rows.values())
 
 
 def install_engine(monkeypatch, schedule):
@@ -122,6 +150,8 @@ def test_events_do_not_cross_period_end_or_depend_on_future_maturity(monkeypatch
     assert report["events"][0]["exit_date"] == bars[35].trade_date.isoformat()
     assert summary["mean_net_return_percent"] < 0
     assert summary["positive_return_fraction"] == 0
+    assert summary["exit_scenarios"]["stop_first"]["trades"] == 1
+    assert summary["exit_scenarios"]["stop_first"]["mean_vs_fixed_pp"] == pytest.approx(0)
     assert all(day <= date(2026, 2, 14) for day, _ in calls)
     assert all(max(history) == day for day, history in calls)
     # 終端より後の価格を変えても結果・入力ハッシュを変えない。

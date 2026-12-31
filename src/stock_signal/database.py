@@ -47,6 +47,7 @@ from stock_signal.persistence.schema import (
     portfolios,
     positions,
     predictions,
+    sector_memberships,
     watchlist_items,
     watchlist_registrations,
     watchlists,
@@ -1014,6 +1015,21 @@ def replace_instruments(
 ) -> int:
     """取得元の銘柄マスタを単一トランザクションで置換する。"""
     with get_engine(database_url).begin() as connection:
+        if provider == "jquants" and items:
+            days = {item["as_of_date"] for item in items}
+            if len(days) != 1:
+                raise ValueError("銘柄マスタの基準日が一致しません")
+            connection.execute(delete(sector_memberships).where(
+                sector_memberships.c.as_of_date == items[0]["as_of_date"]
+            ))
+            members = [
+                {key: item[key] for key in ("symbol", "as_of_date", "sector_33_code")}
+                for item in items if item.get("instrument_type") == "stock"
+                and item.get("sector_33_code") not in (None, "", "9999")
+                and item.get("is_active", True)
+            ]
+            if members:
+                connection.execute(insert(sector_memberships), members)
         connection.execute(
             update(instruments)
             .where(instruments.c.provider == provider)
@@ -2061,6 +2077,9 @@ def load_latest_market_regime_snapshot(
 def reset_database(database_url: str) -> None:
     """テスト用に全業務テーブルを空へ戻し、既定値を再作成する。"""
     table_names = [
+        "sector_memberships",
+        "daily_valuations",
+        "earnings_publications",
         "value_snapshots",
         "value_forward",
         "opportunity_days",

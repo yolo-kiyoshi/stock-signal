@@ -205,12 +205,12 @@ def _plan_capabilities() -> list[dict[str, object]]:
         },
         {
             "key": "sector_index",
-            "label": "業種指数対比",
+            "label": "公式業種指数対比",
             "status": "pending_sync" if full_indices else "plan_unavailable",
             "message": (
                 "契約対象ですが、業種指数Providerは未実装です"
                 if full_indices
-                else "Light対象外。Standard以上で有効化できます"
+                else "公式指数は対象外です。独自業種指数は企業分析欄に表示します"
             ),
         },
         {

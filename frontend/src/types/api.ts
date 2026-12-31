@@ -343,6 +343,12 @@ export type AiReviewResponse = {
 
 export type ResearchAssessment = {
   version: string;
+  market_date?: string;
+  valuation?: Record<string, number | null> | null;
+  sector?: {
+    sector_code: string; window: number; index: number; peer_count: number;
+    peer_return_percent: number; relative_pp: number; vs_topix_pp: number;
+  } | null;
   screening_status?: string;
   financials: {
     bps_reference?: {

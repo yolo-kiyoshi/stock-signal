@@ -466,9 +466,9 @@ beta_topix = 共通取引日の日次騰落率から計算する対TOPIX単回�
 TOPIXはLightの四本値からスイングでは20営業日、中期押し目では60営業日の騰落率、相対力、ベータを
 算出する。相対力が-3%未満なら注意を追加するが、現段階では単独の除外条件にしない。
 決算予定日は5日以内だけ購入候補を「様子見」へ抑制し、6日後から分析期間内までは警告だけを
-表示する。同期前は`pending_data`、Light対象外の業種指数は
+表示する。直近120暦日の未定変更も保留し、未確認は`pending_data`、Light対象外の公式業種指数は
 `plan_unavailable`、TDnetアドオン未契約は`addon_required`とし、0点として加算しない。
-業種指数と適時開示は契約追加後にProviderを差し替えて有効化する。
+公式指数とは別に日足と33業種分類から独自業種指数を計算する。[算出仕様](light-research-design.md)を参照。
 
 転換準備は、転換水準の0.2 ATR下から0.1 ATR上、形成値幅0.5 ATR以上、出来高1.2倍以上を
 使う。完成パターンの0.1 ATR上抜け・出来高1.5倍とは分離し、前者は様子見の早期発見、後者は
@@ -573,7 +573,8 @@ requested_at, updated_at
 
 ### earnings_calendar / data_sync_status
 
-決算予定日の最新スナップショットと、Light参照データの最終同期結果を保持する。
+`earnings_publications`の公表日別履歴を正本とし、最新予定の一覧用に`earnings_calendar`を更新する。
+`daily_valuations`は日付・銘柄別の評価指標、`sector_memberships`は当日の普通株の業種構成を保持する。
 
 ```text
 earnings_calendar(
@@ -584,7 +585,7 @@ data_sync_status(dataset, status, synced_at, error_message)
 ```
 
 TOPIX四本値は特別な銘柄`TOPIX`として`daily_bars`へ保存するが、ウォッチリストへは
-自動追加しない。バッチ実行履歴では参照データを`@TOPIX`、`@EARNINGS`として識別する。
+自動追加しない。バッチ実行履歴では参照データを`@TOPIX`、`@EARNINGS`、`@VALUATION`として識別する。
 
 ### model_versions
 

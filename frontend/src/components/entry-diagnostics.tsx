@@ -4,6 +4,7 @@ export const entryStrategyLabels: Record<string, string> = {
   breakout: "ブレイク追随",
   swing_pullback: "スイング押し目反発",
   position_pullback: "中期押し目",
+  growth_pullback: "業績改善型押し目",
 };
 
 function value(number: number | null | undefined, unit: string, signed = false) {

@@ -45,6 +45,25 @@ class EarningsAnnouncement:
 
 
 @dataclass(frozen=True, slots=True)
+class EarningsPublication:
+    """公表時点の決算予定。予定日が未定に変更された場合も記録する。"""
+
+    symbol: str
+    published_date: date
+    scheduled_date: date | None
+    company_name: str
+    fiscal_year_end: str
+    fiscal_quarter: str
+
+
+@dataclass(frozen=True, slots=True)
+class DailyValuation:
+    symbol: str
+    trade_date: date
+    metrics: dict[str, float | None]
+
+
+@dataclass(frozen=True, slots=True)
 class ListedInstrument:
     """上場銘柄マスタの正規化済みレコード。"""
 

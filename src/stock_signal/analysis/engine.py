@@ -28,12 +28,14 @@ from stock_signal.domain.analysis import (
     AnalysisFactor,
     AnalysisResult,
     Direction,
+    EntryStage,
     InvestmentAction,
     InvestmentDecision,
     MarketGateDiagnostic,
     PatternDetection,
     PatternLifecycleAssessment,
     PatternLifecycleStatus,
+    PositionEntryPhase,
 )
 from stock_signal.domain.market_data import DailyBar
 
@@ -185,6 +187,35 @@ class RuleBasedAnalysisEngine:
             horizon_days,
             swing_pullback=swing_pullback,
         )
+        if (
+            analysis_context.allow_growth_pullback and analysis_context.earnings_synced
+            and position_entry is not None
+            and direction is Direction.UP and decision.action is InvestmentAction.WATCH
+            and not any(s.touched and s.held for s in position_entry.supports)
+            and all(c.satisfied for c in position_entry.conditions if c.key != "support_held")
+            and all(c.value is not None for c in checks if c.key in {
+                "market_trend_score", "relative_strength", "relative_strength_short",
+            })
+        ):
+            # 通常の支持帯がない場合だけ別の支持を試す。既存の保留条件は再適用する。
+            growth = PositionEntryEvaluator().evaluate(ordered, growth_support=True)
+            if growth.phase is PositionEntryPhase.PULLBACK_CANDIDATE:
+                alternative = self.decision_policy.decide(
+                    direction, scores, patterns, pattern_lifecycles, transition_readiness,
+                    growth, checks, horizon_days,
+                )
+                if alternative.action is InvestmentAction.BUY_CANDIDATE:
+                    position_entry = growth
+                    decision = replace(
+                        alternative, entry_strategy="growth_pullback",
+                        summary="業績改善型押し目の25日線反発を確認しました",
+                    )
+        if (analysis_context.earnings_undecided
+                and decision.action is InvestmentAction.BUY_CANDIDATE):
+            decision = replace(
+                decision, action=InvestmentAction.WATCH, entry_stage=EntryStage.NOT_APPLICABLE,
+                summary="決算予定が未定に変更されたため、再公表まで確認を保留します",
+            )
         decision, resistance_checks = apply_breakout_resistance_gate(
             decision, ordered, horizon_days,
         )
@@ -192,6 +223,7 @@ class RuleBasedAnalysisEngine:
         market = next((check for check in checks if check.key == "market_trend_score"), None)
         if (
             decision.action is InvestmentAction.WATCH
+            and not analysis_context.earnings_undecided
             and market is not None
             and market.value is not None
             and market.value < -10

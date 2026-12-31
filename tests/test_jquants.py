@@ -184,6 +184,30 @@ def test_fetches_earnings_calendar() -> None:
     assert client.calls[0][0].endswith("/v2/equities/earnings-calendar")
 
 
+def test_light_publication_pages_and_valuation_units():
+    day = date(2026, 12, 29)
+    row = {"PubDate": str(day), "Code": "72030", "FQName": "3Q",
+           "FYE": "0331", "CoName": "試験", "SchDate": ""}
+    client = FakeHttpClient([
+        {"data": [row], "pagination_key": "next"},
+        {"data": [dict(row, Code="186A0", SchDate="2027-02-01")]},
+        {"data": [{"Code": "72030", "Date": str(day), "ROE": 0.12, "FwdPER": None}]},
+        {"data": [{"Code": "72030", "Date": str(day), "PER": "NaN"}]},
+    ])
+    provider = JQuantsProvider("test", http_client=client, minimum_request_interval=0)
+    rows = provider.fetch_earnings_publications(day)
+    assert [(r.symbol, r.scheduled_date) for r in rows] == [
+        ("7203", None), ("186A", date(2027, 2, 1)),
+    ]
+    assert client.calls[0][0].endswith("/v2/fins/earnings-date")
+    assert client.calls[1][1] == {"date": str(day), "pagination_key": "next"}
+    valuation, = provider.fetch_daily_valuations(day)
+    assert client.calls[2][0].endswith("/v2/equities/valuation")
+    assert valuation.metrics["ROE"] == .12 and valuation.metrics["FwdPER"] is None
+    with pytest.raises(MarketDataResponseError):
+        provider.fetch_daily_valuations(day)
+
+
 def test_fetches_instrument_master_for_bulk_registration() -> None:
     client = FakeHttpClient([{"data": [{
         "Code": "72030",

@@ -329,6 +329,8 @@ class HistoricalValidationService:
         horizon_days: int,
         bars: list[DailyBar],
         market_bars: list[DailyBar],
+        *,
+        reference: AnalysisContext | None = None,
     ) -> HistoricalValidationResult:
         """読み込み済み日足を、未来側と過去側に分離して検証する。"""
         profile = get_horizon_profile(horizon_days)
@@ -362,12 +364,9 @@ class HistoricalValidationService:
                 jquants_plan=self.jquants_plan,
             )
         )
-        # 決算予定は時点スナップショットを保持していないため、未来情報混入を避けて未評価にする。
-        context = AnalysisContext(
+        context = replace(
+            reference or AnalysisContext(jquants_plan=self.jquants_plan),
             market_bars=tuple(market_history),
-            next_earnings_date=None,
-            earnings_synced=False,
-            jquants_plan=self.jquants_plan,
         )
         analysis = engine.analyze(
             normalized_symbol,

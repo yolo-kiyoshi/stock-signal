@@ -12,10 +12,13 @@ from statistics import mean, median
 
 from stock_signal.analysis.historical_validation import HistoricalValidationService, RealizedOutcome
 from stock_signal.database import load_daily_bars
-from stock_signal.domain.analysis import ANALYSIS_ENGINE_VERSION, InvestmentAction
+from stock_signal.domain.analysis import ANALYSIS_ENGINE_VERSION, AnalysisContext, InvestmentAction
 from stock_signal.domain.market_data import DailyBar
+from stock_signal.fundamentals import evaluate_financials, growth_pullback_eligible
+from stock_signal.light_history import StudyHistory, load_study_history
 
-STUDY_VERSION = "1.0.0"
+STUDY_VERSION = "2.0.0"
+EXIT_POLICIES = ("stop_first", "target_first", "exclude_ambiguous")
 
 
 @dataclass(frozen=True)
@@ -99,29 +102,117 @@ def fingerprint(value: object) -> str:
     return hashlib.sha256(encoded).hexdigest()
 
 
-def event_metrics(outcome: RealizedOutcome, cost_bps: float) -> dict:
-    """翌始値購入・期末終値売却の両側へコストを適用する。途中決済は行わない。"""
+def _returns(entry: float, exit_price: float, cost_bps: float, benchmark: float | None) -> dict:
     if not math.isfinite(cost_bps) or not 0 <= cost_bps < 10000:
         raise ValueError("片道コストbpが不正です")
-    entry, exit_price = outcome.start_close, outcome.target_close
     if not all(math.isfinite(p) and p > 0 for p in (entry, exit_price)):
         raise ValueError("実績価格は正の有限数である必要があります")
     cost = cost_bps / 10000
     gross = (exit_price / entry - 1) * 100
     net = (exit_price * (1 - cost) / (entry * (1 + cost)) - 1) * 100
-    benchmark = outcome.market_return_percent
     return {
-        "entry_date": outcome.start_date.isoformat(),
-        "exit_date": outcome.target_date.isoformat(),
         "gross_return_percent": gross,
         "net_return_percent": net,
         "market_return_percent": benchmark,
         "net_excess_return_percent": None if benchmark is None else net - benchmark,
+    }
+
+
+def event_metrics(outcome: RealizedOutcome, cost_bps: float) -> dict:
+    """従来の満期保有を比較対象として残す。"""
+    return {
+        "entry_date": outcome.start_date.isoformat(),
+        "exit_date": outcome.target_date.isoformat(),
+        **_returns(
+            outcome.start_close, outcome.target_close, cost_bps, outcome.market_return_percent,
+        ),
         "mfe_percent": outcome.maximum_favorable_excursion_percent,
         "mae_percent": outcome.maximum_adverse_excursion_percent,
         "stop_hit": outcome.stop_hit,
         "target_hit": outcome.target_hit,
     }
+
+
+def exit_scenarios(
+    path: list[DailyBar], stop: float | None, target: float | None,
+    cost_bps: float, market: dict[date, DailyBar],
+) -> dict[str, dict]:
+    """始値の到達を先に扱い、日足だけでは順序が分からないときだけ分岐する。"""
+    if not path or stop is None or target is None or not 0 < stop < target:
+        return {policy: {"status": "missing_levels_or_path"} for policy in EXIT_POLICIES}
+    entry = float(path[0].open)
+    if not stop < entry < target:
+        return {policy: {"status": "entry_outside_levels"} for policy in EXIT_POLICIES}
+    first = market.get(path[0].trade_date)
+    results = {}
+    for policy in EXIT_POLICIES:
+        reason, price = "expiry", float(path[-1].close)
+        for bar in path:
+            opening = float(bar.open)
+            if opening <= stop or opening >= target:
+                reason, price = ("gap_stop" if opening <= stop else "gap_target"), opening
+                break
+            down, up = float(bar.low) <= stop, float(bar.high) >= target
+            if down and up:
+                if policy == "exclude_ambiguous":
+                    reason = "ambiguous"
+                elif policy == "stop_first":
+                    reason, price = "same_day_stop", stop
+                else:
+                    reason, price = "same_day_target", target
+                break
+            if down or up:
+                reason, price = ("stop", stop) if down else ("target", target)
+                break
+        if reason == "ambiguous":
+            results[policy] = {"status": reason}
+            continue
+        last = market.get(bar.trade_date)
+        benchmark = None
+        if first and last and first.open > 0:
+            index_exit = last.open if reason.startswith("gap_") else last.close
+            benchmark = (float(index_exit / first.open) - 1) * 100
+        results[policy] = {
+            "status": "ready", "reason": reason, "exit_price": price,
+            "exit_date": bar.trade_date.isoformat(), "entry_price": entry,
+            **_returns(entry, price, cost_bps, benchmark),
+        }
+    return results
+
+
+def _exit_summary(events: list[dict], policy: str) -> dict:
+    pairs = [(e, e["exit_scenarios"][policy]) for e in events]
+    ready = [(e, result) for e, result in pairs if result["status"] == "ready"]
+    net = [result["net_return_percent"] for _, result in ready]
+    excess = [r["net_excess_return_percent"] for _, r in ready
+              if r["net_excess_return_percent"] is not None]
+    return {
+        "trades": len(ready),
+        "status_counts": dict(Counter(r["status"] for _, r in pairs)),
+        "exit_counts": dict(Counter(r["reason"] for _, r in ready)),
+        "mean_net_return_percent": mean(net) if net else None,
+        "median_net_return_percent": median(net) if net else None,
+        "positive_return_fraction": mean(r > 0 for r in net) if net else None,
+        "mean_net_excess_return_percent": mean(excess) if excess else None,
+        "benchmark_events": len(excess),
+        "mean_vs_fixed_pp": mean(
+            r["net_return_percent"] - e["net_return_percent"] for e, r in ready
+        ) if ready else None,
+    }
+
+
+def _growth_confirmed(history: StudyHistory, bars: list[DailyBar]) -> bool:
+    day = bars[-1].trade_date
+    records = [r for seen, r in history.disclosures if seen < day and r["DiscDate"] < str(day)]
+    price = bars[-1].raw_close
+    if not price or not records:
+        return False
+    period = max((r.get("CurPerEn", "") for r in records if "FinancialStatements" in r["DocType"]),
+                 default="")
+    split = any(str(b.trade_date) > period and b.adjustment_factor not in (None, 1) for b in bars)
+    return growth_pullback_eligible(evaluate_financials(
+        records, day, float(price), split_since_report=split,
+    ))
 
 
 def summarize(events: list[dict], candidate_days: int) -> dict:
@@ -138,6 +229,7 @@ def summarize(events: list[dict], candidate_days: int) -> dict:
         "events": len(events),
         "status_counts": dict(Counter(e["status"] for e in events)),
         "mature_events": len(ready),
+        "exit_scenarios": {policy: _exit_summary(ready, policy) for policy in EXIT_POLICIES},
         "mean_gross_return_percent": mean(e["gross_return_percent"] for e in ready)
         if ready else None,
         "mean_net_return_percent": mean(returns) if returns else None,
@@ -164,10 +256,14 @@ class StrategyStudyService:
         datasets = {s: load_daily_bars(self.database_url, s, provider=plan.provider)
                     for s in plan.symbols}
         market = load_daily_bars(self.database_url, "TOPIX", provider="jquants")
-        return self.evaluate_loaded(plan, datasets, market)
+        references = {
+            s: load_study_history(self.database_url, s, plan.windows[-1].end) for s in plan.symbols
+        }
+        return self.evaluate_loaded(plan, datasets, market, references=references)
 
     def evaluate_loaded(
         self, plan: StudyPlan, datasets: dict[str, list[DailyBar]], market: list[DailyBar],
+        *, references: dict[str, StudyHistory] | None = None,
     ) -> dict:
         """各期間の終端で実績を打ち切り、開始直前の候補継続状態も確認する。"""
         # 直接構築した設定も、CLIと同じ入力検証を通す。
@@ -184,9 +280,11 @@ class StrategyStudyService:
         events, coverage, summaries = [], [], []
         for window in plan.windows:
             window_market = [b for b in market if b.trade_date <= window.end]
+            market_by_day = {b.trade_date: b for b in window_market}
             counts: Counter = Counter()
             window_events = []
             for symbol, all_bars in inputs.items():
+                history = (references or {}).get(symbol, StudyHistory([], []))
                 bars = [b for b in all_bars if b.trade_date <= window.end]
                 indices = [i for i, b in enumerate(bars) if b.trade_date >= window.start]
                 for horizon in plan.horizons:
@@ -196,8 +294,13 @@ class StrategyStudyService:
                     preceding = [indices[0] - 1] if indices and indices[0] > 0 else []
                     for i in preceding + indices:
                         day = bars[i].trade_date
+                        known, upcoming, pending = history.schedule(day)
                         result = self.validation._validate_loaded(
                             symbol, plan.provider, day, horizon, bars, window_market,
+                            reference=AnalysisContext(
+                                next_earnings_date=upcoming, earnings_synced=known,
+                                earnings_undecided=pending, allow_growth_pullback=bool(known),
+                            ),
                         )
                         analysis = result.analysis
                         decision = analysis.investment_decision if analysis else None
@@ -206,6 +309,10 @@ class StrategyStudyService:
                             if analysis and analysis.status == "ready" and decision
                             and decision.action is InvestmentAction.BUY_CANDIDATE else None
                         )
+                        if strategy == "growth_pullback" and not _growth_confirmed(
+                            history, bars[:i + 1]
+                        ):
+                            strategy = None
                         started = strategy is not None and strategy != previous_strategy
                         previous_strategy = strategy
                         if day < window.start:
@@ -218,8 +325,12 @@ class StrategyStudyService:
                         event = {"window": window.name, "symbol": symbol,
                                  "horizon": horizon, "strategy": strategy,
                                  "signal_date": day.isoformat(), "status": result.status}
-                        if result.status == "ready" and result.actual is not None:
+                        if result.status == "ready" and result.actual is not None and decision:
                             event.update(event_metrics(result.actual, plan.cost_bps))
+                            event["exit_scenarios"] = exit_scenarios(
+                                bars[i + 1:i + horizon + 1], decision.execution_stop_price,
+                                decision.expected_target_price, plan.cost_bps, market_by_day,
+                            )
                         window_events.append(event)
                     coverage.append({
                         "window": window.name, "symbol": symbol, "horizon": horizon,
@@ -228,7 +339,7 @@ class StrategyStudyService:
                     })
             for horizon in plan.horizons:
                 strategies = ("breakout", "swing_pullback", "unclassified") if horizon == 5 else (
-                    "position_pullback", "unclassified",
+                    "position_pullback", "growth_pullback", "unclassified",
                 )
                 for strategy in strategies:
                     selected = [e for e in window_events
@@ -242,6 +353,7 @@ class StrategyStudyService:
             "generated_at": datetime.now(UTC).isoformat(),
             "plan": json.loads(json.dumps(asdict(plan), default=str)),
             "plan_sha256": fingerprint(asdict(plan)),
+            "reference_sha256": {s: fingerprint(asdict(r)) for s, r in (references or {}).items()},
             "input_sha256": {s: fingerprint([asdict(b) for b in bars])
                              for s, bars in [*inputs.items(), ("TOPIX", market)]},
             "summary": summaries, "coverage": coverage, "events": events,
@@ -250,12 +362,13 @@ class StrategyStudyService:
                 "固定ルールの時系列イベント評価です。学習・最適化・未使用期間の証明は行いません。",
                 "判定経路は異なる事例の集計です。経路変更による因果的な改善を示しません。",
                 "翌始値から固定期間終値まで保有し、両側に指定コストを適用します。",
-                "損切り・目標への到達は診断だけで、途中決済を損益へ反映しません。",
+                "満期保有と途中決済を併記。同日両到達は損切り先・目標先・除外で比較します。",
                 "期間終端または保存日足不足で満期に届かないイベントは収益集計から除外します。",
-                "財務・資金・過去の決算予定・寄り付き前市場環境は含みません。",
+                "決算予定と業績改善型の財務は初回取得・公表の翌日以降のみ使用します。",
+                "手動確認・同期状態・資金・寄り付き前の市場環境は再現しません。",
                 "現在保存された遡及調整済み系列を使用し、当時の配信内容は再現しません。",
                 "銘柄選択・生存者バイアス、重複保有期間が残ります。ポートフォリオ成績ではありません。",
-                "TOPIX比較は同じ開始日始値・終了日終値です。欠損は未算出とします。",
+                "TOPIXは終了日終値（窓開け決済は始値）で近似。日中の同時刻比較ではありません。",
                 "入力ハッシュは同一性の確認用です。原データの保存や同時更新の防止は行いません。",
             ],
         }

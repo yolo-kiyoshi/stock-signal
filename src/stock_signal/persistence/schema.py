@@ -310,6 +310,32 @@ pipeline_run_items = Table(
     Column("analysis_json", JSONB),
 )
 
+earnings_publications = Table(
+    "earnings_publications", metadata,
+    Column("symbol", String(12), primary_key=True),
+    Column("published_date", Date, primary_key=True),
+    Column("fiscal_quarter", String(4), primary_key=True),
+    Column("fiscal_year_end", String(4), primary_key=True),
+    Column("scheduled_date", Date),
+    Column("company_name", Text, nullable=False),
+    Column("first_seen_at", DateTime(timezone=True), server_default=func.now(), nullable=False),
+)
+
+daily_valuations = Table(
+    "daily_valuations", metadata,
+    Column("trade_date", Date, primary_key=True),
+    Column("symbol", String(12), primary_key=True),
+    Column("metrics", JSONB, nullable=False),
+    Column("first_seen_at", DateTime(timezone=True), server_default=func.now(), nullable=False),
+)
+
+sector_memberships = Table(
+    "sector_memberships", metadata,
+    Column("as_of_date", Date, primary_key=True),
+    Column("symbol", String(12), primary_key=True),
+    Column("sector_33_code", String(10), nullable=False),
+)
+
 earnings_calendar = Table(
     "earnings_calendar",
     metadata,

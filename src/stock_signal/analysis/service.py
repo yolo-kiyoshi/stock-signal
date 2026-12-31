@@ -13,6 +13,7 @@ from stock_signal.database import (
 )
 from stock_signal.domain.analysis import AnalysisContext, AnalysisResult
 from stock_signal.domain.dashboard import WatchlistItem
+from stock_signal.light_history import undecided_symbols
 from stock_signal.market_environment import (
     apply_market_regime_gate,
     latest_market_regime_for_analysis,
@@ -58,6 +59,10 @@ class AnalysisService:
                 else None
             ),
             earnings_synced=data_sync_succeeded(self.database_url, "jquants_earnings_calendar"),
+            earnings_undecided=(
+                resolved_provider == "jquants" and symbol in undecided_symbols(self.database_url)
+            ),
+            allow_growth_pullback=resolved_provider == "jquants" and self.jquants_plan != "free",
             jquants_plan=self.jquants_plan,
         )
         result = self.engine.analyze(symbol, bars, horizon_days, context)
@@ -107,6 +112,7 @@ class AnalysisService:
         """複数銘柄を共通の市場コンテキストで効率的に分析する。"""
         market_bars = tuple(load_daily_bars(self.database_url, "TOPIX", provider="jquants"))
         earnings_synced = data_sync_succeeded(self.database_url, "jquants_earnings_calendar")
+        undecided = undecided_symbols(self.database_url)
         inputs = ResearchInputs(self.database_url)
         results = []
         for item in items:
@@ -124,6 +130,8 @@ class AnalysisService:
                     else None
                 ),
                 earnings_synced=earnings_synced,
+                earnings_undecided=item.provider == "jquants" and item.symbol in undecided,
+                allow_growth_pullback=item.provider == "jquants" and self.jquants_plan != "free",
                 jquants_plan=self.jquants_plan,
             )
             result = self.engine.analyze(item.symbol, bars, horizon_days, context)

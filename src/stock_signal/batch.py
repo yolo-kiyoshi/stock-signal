@@ -38,6 +38,7 @@ from stock_signal.database import (
     upsert_daily_bars,
 )
 from stock_signal.domain.batch import BatchItemResult, BatchResult
+from stock_signal.light_history import sync_publications, sync_valuations
 from stock_signal.market_sync import (
     DAILY_BARS_ENDPOINT,
     sync_bulk_daily_bars,
@@ -575,7 +576,7 @@ class DailyBatchRunner:
     def _sync_light_plan_data(
         self, providers: dict[str, MarketDataProvider]
     ) -> list[BatchItemResult]:
-        """Lightで利用できるTOPIXと決算予定日を日次同期する。"""
+        """TOPIX、決算予定、日次指標を別々に同期・記録する。"""
         if not self.settings.jquants_api_key:
             return []
         provider = providers.get("jquants")
@@ -586,11 +587,26 @@ class DailyBatchRunner:
             hasattr(provider, "fetch_topix_prices") and hasattr(provider, "fetch_earnings_calendar")
         ):
             return []
-        reference_provider = provider  # 型検査用にProtocol契約として扱う
+        reference_provider = cast(LightPlanDataProvider, provider)
         results = []
         if self.settings.jquants_plan != "free":
             results.append(self._sync_topix(reference_provider))
         results.append(self._sync_earnings(reference_provider))
+        if self.settings.jquants_plan != "free":
+            dataset = "jquants_valuation"
+            try:
+                count = sync_valuations(
+                    self.settings.database_url, reference_provider, self.today(),
+                )
+                record_data_sync(self.settings.database_url, dataset, "success")
+                results.append(BatchItemResult(
+                    "@VALUATION", "jquants", "success", received=count, upserted=count,
+                ))
+            except (MarketDataError, ValueError) as error:
+                record_data_sync(self.settings.database_url, dataset, "failed", str(error))
+                results.append(BatchItemResult(
+                    "@VALUATION", "jquants", "failed", error_message=str(error),
+                ))
         return results
 
     def _sync_market_universe(
@@ -619,7 +635,8 @@ class DailyBatchRunner:
             stored = sync_instrument_master(
                 self.settings.database_url,
                 universe_provider,
-                self.today(),
+                latest_daily_bar_date(self.settings.database_url, "TOPIX", "jquants")
+                or self.today(),
             )
             results.append(
                 BatchItemResult(
@@ -751,14 +768,20 @@ class DailyBatchRunner:
     def _sync_earnings(self, provider: LightPlanDataProvider) -> BatchItemResult:
         dataset = "jquants_earnings_calendar"
         try:
-            announcements = list(provider.fetch_earnings_calendar())
-            stored = replace_earnings_calendar(self.settings.database_url, announcements)
+            if self.settings.jquants_plan == "free":
+                announcements = list(provider.fetch_earnings_calendar())
+                received = len(announcements)
+                stored = replace_earnings_calendar(self.settings.database_url, announcements)
+            else:
+                received, stored = sync_publications(
+                    self.settings.database_url, provider, self.today(),
+                )
             record_data_sync(self.settings.database_url, dataset, "success")
             return BatchItemResult(
                 "@EARNINGS",
                 "jquants",
                 "success",
-                received=len(announcements),
+                received=received,
                 upserted=stored,
             )
         except (MarketDataError, ValueError) as error:

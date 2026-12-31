@@ -9,7 +9,7 @@ if TYPE_CHECKING:
     from stock_signal.domain.market_data import DailyBar
 
 
-ANALYSIS_ENGINE_VERSION = "2.21.0"
+ANALYSIS_ENGINE_VERSION = "2.22.0"
 
 
 class Direction(StrEnum):
@@ -315,6 +315,8 @@ class AnalysisContext:
     next_earnings_date: date | None = None
     earnings_synced: bool = False
     jquants_plan: str = "light"
+    earnings_undecided: bool = False
+    allow_growth_pullback: bool = False
 
 
 @dataclass(frozen=True, slots=True)

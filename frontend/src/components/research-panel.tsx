@@ -18,6 +18,13 @@ const metricLabels: Record<string, string> = {
   operating_cash_flow: "営業キャッシュフロー（円）", cash_equivalents: "現金同等物（円）",
   forecast_per: "会社予想PER（倍）", pbr: "PBR（倍）",
   forecast_op_revision_percent: "営業利益予想 修正率（%）", forecast_fiscal_year_end: "会社予想の年度末",
+  op_acceleration_pp: "営業利益成長率の前四半期差（ポイント）",
+  forecast_op_revision_age_days: "営業利益予想修正からの日数",
+};
+const valuationLabels: Record<string, string> = {
+  EPS: "実績EPS（円）", FwdEPS: "予想EPS（円）", BPS: "BPS（円）",
+  ROE: "実績ROE（%）", FwdROE: "予想ROE（%）", PER: "実績PER（倍）",
+  FwdPER: "予想PER（倍）", PBR: "PBR（倍）", MktCap: "時価総額（百万円）",
 };
 const statusLabels: Record<string, string> = {
   missing: "未取得・未設定", partial: "一部確認", stale: "更新確認が必要", caution: "警戒",
@@ -52,6 +59,7 @@ export function ResearchPanel({ research, symbol }: { research?: ResearchAssessm
   }
   const finance = research?.financials;
   const portfolio = research?.portfolio;
+  const sector = research?.sector;
   return <section className="stage-card" aria-label="財務と保有リスク">
     <div className="section-heading"><h3>企業・イベント・保有リスク</h3><span>Lightデータによる分析情報</span></div>
     <div className="detail-grid">
@@ -64,6 +72,17 @@ export function ResearchPanel({ research, symbol }: { research?: ResearchAssessm
           <div key={key}><dt>{metricLabels[key] ?? key}</dt><dd>{value == null ? "未算出" : typeof value === "number" ? value.toLocaleString("ja-JP", { maximumFractionDigits: 2 }) : value}</dd></div>)}</dl>
         <h4>開示イベント：{statusLabels[finance?.event_status ?? "unknown"]}</h4>
         {[...(finance?.events ?? []), ...(finance?.cautions ?? [])].map((text) => <p key={text}>{text}</p>)}
+        <h4>独自業種指数・日次評価倍率（{research?.market_date ?? "基準日未確認"}）</h4>
+        {sector ? <p>33業種コード {sector.sector_code}：{sector.window}営業日前を100とした等金額指数 {sector.index.toFixed(2)}。
+          自社を除く{sector.peer_count}社の騰落率 {sector.peer_return_percent.toFixed(2)}%、
+          自社の対業種差 {sector.relative_pp.toFixed(2)}ポイント、同業他社の対TOPIX差 {sector.vs_topix_pp.toFixed(2)}ポイント。</p>
+          : <p>同日業種構成または比較用の株価が不足しています。</p>}
+        {research?.valuation ? <>
+          <p>J-Quants算出の参考値です。決算短信のBPS確認には代用しません。</p>
+          <dl className="research-metrics">{Object.entries(research.valuation).map(([key, value]) =>
+            <div key={key}><dt>{valuationLabels[key] ?? key}</dt><dd>{value == null ? "未算出" :
+              (key.endsWith("ROE") ? value * 100 : value).toLocaleString("ja-JP", { maximumFractionDigits: 2 })}</dd></div>)}</dl>
+        </> : <p>同日の日次評価倍率は未取得です。</p>}
       </article>
       <article className="detail-card">
         <h4>資金と集中度を反映した分析上限</h4>

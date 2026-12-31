@@ -15,7 +15,9 @@ from typing import Any
 from stock_signal.domain.market_data import (
     BulkFile,
     DailyBar,
+    DailyValuation,
     EarningsAnnouncement,
+    EarningsPublication,
     ListedInstrument,
     SymbolMatch,
 )
@@ -360,7 +362,9 @@ class JQuantsProvider(MarketDataProvider):
                                 )
                             )
                         ),
-                        as_of_date=as_of,
+                        as_of_date=(
+                            date.fromisoformat(record["Date"]) if "Date" in record else as_of
+                        ),
                     )
                 )
             except (KeyError, TypeError, ValueError) as error:
@@ -590,6 +594,51 @@ class JQuantsProvider(MarketDataProvider):
             ]
         except (ValueError, TypeError) as error:
             raise MarketDataResponseError("財務サマリーの形式が不正です") from error
+
+    def fetch_earnings_publications(self, day: date) -> list[EarningsPublication]:
+        """予定日ではなく公表日で取得し、変更前の予定と未定への変更を残す。"""
+        rows = self._request_all("/fins/earnings-date", {"date": day.isoformat()})
+        result = []
+        for row in rows:
+            try:
+                symbol = _display_code(row["Code"])
+                scheduled = date.fromisoformat(row["SchDate"]) if row["SchDate"] != "" else None
+                if (
+                    date.fromisoformat(row["PubDate"]) != day
+                    or not re.fullmatch(r"[0-9A-Z]{4,5}", symbol)
+                    or row["FQName"] not in ("1Q", "2Q", "3Q", "FY")
+                    or not re.fullmatch(r"\d{4}", row["FYE"])
+                    or not isinstance(row["CoName"], str)
+                ):
+                    raise ValueError
+                result.append(EarningsPublication(
+                    symbol, day, scheduled, row["CoName"], row["FYE"], row["FQName"],
+                ))
+            except (KeyError, ValueError, TypeError, AttributeError) as error:
+                raise MarketDataResponseError("決算予定の公表履歴が不正です") from error
+        return result
+
+    def fetch_daily_valuations(self, day: date) -> list[DailyValuation]:
+        """日次指標を取得する。ROEは小数、時価総額は百万円のまま保持する。"""
+        from stock_signal.fundamentals import number
+
+        rows = self._request_all("/equities/valuation", {"date": day.isoformat()})
+        fields = ("EPS", "FwdEPS", "BPS", "ROE", "FwdROE", "PER", "FwdPER", "PBR", "MktCap")
+        result = []
+        for row in rows:
+            try:
+                symbol = _display_code(row["Code"])
+                if (date.fromisoformat(row["Date"]) != day
+                        or not re.fullmatch(r"[0-9A-Z]{4,5}", symbol)
+                        or not any(key in row for key in fields)):
+                    raise ValueError
+                metrics = {key: number(row.get(key)) for key in fields}
+                if any(row.get(k) is not None and v is None for k, v in metrics.items()):
+                    raise ValueError
+                result.append(DailyValuation(symbol, day, metrics))
+            except (KeyError, ValueError, TypeError, AttributeError) as error:
+                raise MarketDataResponseError("日次バリュエーションの形式が不正です") from error
+        return result
 
     def fetch_earnings_calendar(self) -> list[EarningsAnnouncement]:
         """全プランで利用可能な決算発表予定日を取得する。"""

@@ -171,7 +171,7 @@ class LongOnlyDecisionPolicy:
         if context.jquants_plan in {"standard", "premium"}:
             sector = EquityCheck(
                 "sector_trend_score",
-                "業種指数対比",
+                "公式業種指数対比",
                 CheckStatus.PENDING_DATA,
                 None,
                 None,
@@ -180,11 +180,11 @@ class LongOnlyDecisionPolicy:
         else:
             sector = EquityCheck(
                 "sector_trend_score",
-                "業種指数対比",
+                "公式業種指数対比",
                 CheckStatus.PLAN_UNAVAILABLE,
                 None,
                 None,
-                "Lightプラン対象外です。正式な業種指数にはStandard以上が必要です",
+                "公式指数はLight対象外です。独自業種指数は企業分析欄で別途確認できます",
             )
         disclosure = EquityCheck(
             "disclosure_event",
@@ -1074,7 +1074,12 @@ class LongOnlyDecisionPolicy:
         horizon_days: int,
     ) -> EquityCheck:
         profile = get_horizon_profile(horizon_days)
-        if not context.earnings_synced:
+        if context.earnings_undecided:
+            return EquityCheck(
+                "days_to_earnings", "決算までの日数", CheckStatus.PENDING_DATA,
+                None, "日", "公表済みの決算予定が未定に変更されています",
+            )
+        if not context.earnings_synced and context.next_earnings_date is None:
             return EquityCheck(
                 "days_to_earnings",
                 "決算までの日数",
@@ -1087,10 +1092,10 @@ class LongOnlyDecisionPolicy:
             return EquityCheck(
                 "days_to_earnings",
                 "決算までの日数",
-                CheckStatus.EVALUATED,
+                CheckStatus.PENDING_DATA,
                 None,
                 "日",
-                "現在取得できる将来の決算発表予定はありません",
+                "将来の決算予定は未確認です。期間内に決算がないとは限りません",
             )
         days = (context.next_earnings_date - bars[-1].trade_date).days
         if 0 <= days <= profile.earnings_exclusion_days:

@@ -124,6 +124,67 @@ def test_forecast_revision_same_year_and_recent_event():
     assert evaluate_financials([report(), revision], date(2026, 8, 3), 1000)["events"] == []
 
 
+def test_growth_pullback_requires_acceleration_and_recent_upgrade(database_url, monkeypatch):
+    from test_analysis import make_bars
+
+    from stock_signal.analysis.decision import LongOnlyDecisionPolicy
+    from stock_signal.analysis.engine import RuleBasedAnalysisEngine
+    from stock_signal.domain.analysis import AnalysisContext, InvestmentAction
+    from stock_signal.fundamentals import growth_pullback_eligible
+    from stock_signal.research import enrich_analysis
+
+    class Today(date):
+        @classmethod
+        def today(cls):
+            return date(2026, 11, 5)
+
+    monkeypatch.setattr("stock_signal.research.date", Today)
+    day = Today.today()
+    records = [report(2025), report(OP="110")]
+    for year, op in [(2025, "200"), (2026, "260")]:
+        records.append(report(
+            year, DiscNo=f"{year}-2", DiscDate=f"{year}-11-01", CurPerType="2Q",
+            DocType="2QFinancialStatements_Consolidated_IFRS", CurPerEn=f"{year}-09-30",
+            OP=op, FOP="600",
+        ))
+    finance = evaluate_financials(records, day, 160)
+    assert finance["metrics"]["op_acceleration_pp"] == pytest.approx(20)
+    assert growth_pullback_eligible(finance)
+    assert not growth_pullback_eligible(evaluate_financials(records[1:], day, 160))
+    assert not growth_pullback_eligible(evaluate_financials(records, date(2026, 12, 2), 160))
+    assert not growth_pullback_eligible(evaluate_financials(
+        records[:-1] + [dict(records[-1], OP="210")], day, 160,
+    ))
+
+    prices = [100 + i * .8 for i in range(80)]
+    peak = prices[-1]
+    prices.extend([peak - 7 * i / 3 for i in (1, 2, 3)] + [peak - 6])
+    start = day - timedelta(days=len(prices) - 1)
+    bars = [replace(b, provider="jquants", symbol="7203", raw_close=b.close, is_adjusted=True)
+            for b in make_bars(prices, start_date=start)]
+    bars[-1] = replace(bars[-1], open=bars[-2].close, high=bars[-1].close + Decimal(".5"))
+    engine = RuleBasedAnalysisEngine(decision_policy=LongOnlyDecisionPolicy(today=lambda: day))
+    ctx = AnalysisContext(
+        market_bars=tuple(make_bars([100] * len(bars), start_date=start)),
+        earnings_synced=True, allow_growth_pullback=True,
+    )
+    technical = engine.analyze("7203", bars, 20, ctx)
+    assert technical.investment_decision.entry_strategy == "growth_pullback"
+    for blocked in (
+        replace(ctx, next_earnings_date=day + timedelta(days=3)),
+        replace(ctx, allow_growth_pullback=False), replace(ctx, earnings_undecided=True),
+    ):
+        assert engine.analyze("7203", bars, 20, blocked).investment_decision.action != (
+            InvestmentAction.BUY_CANDIDATE
+        )
+    monkeypatch.setattr("stock_signal.research.assess_financials", lambda *a, **kw: finance)
+    live = enrich_analysis(database_url, technical, bars, provider="jquants")
+    assert live.investment_decision.action == InvestmentAction.BUY_CANDIDATE
+    finance = evaluate_financials(records[:-1] + [dict(records[-1], FOP="500")], day, 160)
+    blocked = enrich_analysis(database_url, technical, bars, provider="jquants")
+    assert blocked.investment_decision.action == InvestmentAction.WATCH
+
+
 def test_old_period_correction_does_not_replace_newest_period():
     correction = report(2025, DiscNo="later", DiscDate="2026-08-02")
     r = evaluate_financials([report(), correction], date(2026, 8, 3), 1000)

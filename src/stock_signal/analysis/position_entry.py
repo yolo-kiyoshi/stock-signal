@@ -29,7 +29,9 @@ class PositionEntryEvaluator:
     support_touch_lookback = 3
     minimum_volume_ratio = 0.8
 
-    def evaluate(self, bars: Sequence[DailyBar]) -> PositionEntryAssessment:
+    def evaluate(
+        self, bars: Sequence[DailyBar], *, growth_support: bool = False,
+    ) -> PositionEntryAssessment:
         ordered = tuple(sorted(bars, key=lambda bar: bar.trade_date))
         if len(ordered) < 70:
             raise ValueError("中期押し目評価には70営業日以上の日足が必要です")
@@ -80,6 +82,11 @@ class PositionEntryEvaluator:
         former_resistance = self._former_resistance_support(ordered, atr)
         if former_resistance is not None:
             supports.append(former_resistance)
+        if growth_support:
+            supports = [self._price_level(
+                "moving_average_25", "業績改善型の25日移動平均",
+                fmean(closes[-25:]), ordered, atr,
+            )]
 
         relevant_supports = tuple(
             sorted(

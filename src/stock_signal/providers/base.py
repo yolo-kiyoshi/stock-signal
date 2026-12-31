@@ -8,7 +8,9 @@ from typing import Protocol
 from stock_signal.domain.market_data import (
     BulkFile,
     DailyBar,
+    DailyValuation,
     EarningsAnnouncement,
+    EarningsPublication,
     ListedInstrument,
     SymbolMatch,
 )
@@ -64,6 +66,10 @@ class LightPlanDataProvider(Protocol):
     ) -> Sequence[DailyBar]: ...
 
     def fetch_earnings_calendar(self) -> Sequence[EarningsAnnouncement]: ...
+
+    def fetch_earnings_publications(self, day: date) -> Sequence[EarningsPublication]: ...
+
+    def fetch_daily_valuations(self, day: date) -> Sequence[DailyValuation]: ...
 
 
 class MarketUniverseProvider(Protocol):

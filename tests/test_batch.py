@@ -77,6 +77,22 @@ class LightRecordingProvider(RecordingProvider):
         self.reference_calls.append(("topix", start, end))
         return [make_bar("TOPIX", end, "jquants")]
 
+    def fetch_earnings_publications(self, day):
+        from stock_signal.domain.market_data import EarningsPublication
+
+        if day != date(2026, 2, 10):
+            return []
+        self.reference_calls.append(("publications", day, None))
+        return [EarningsPublication(
+            "7203", day, date(2026, 2, 12), "トヨタ自動車", "0331", "3Q",
+        )]
+
+    def fetch_daily_valuations(self, day):
+        from stock_signal.domain.market_data import DailyValuation
+
+        self.reference_calls.append(("valuation", day, None))
+        return [DailyValuation("7203", day, {"PER": 10})]
+
     def fetch_earnings_calendar(self):
         self.reference_calls.append(("earnings", None, None))
         return [
@@ -295,6 +311,7 @@ def test_light_batch_syncs_references_and_activates_security_code(database_url) 
     assert {item.symbol for item in result.items} == {
         "@TOPIX",
         "@EARNINGS",
+        "@VALUATION",
         "@SCREEN",
         "@FORECAST",
         "@FINS:7203",
@@ -303,7 +320,9 @@ def test_light_batch_syncs_references_and_activates_security_code(database_url) 
     assert [item.symbol for item in list_watchlist_items(database_url)] == ["7203"]
     assert load_daily_bars(database_url, "TOPIX", provider="jquants")
     assert provider.calls[0] == ("7203", date(2021, 2, 11), date(2026, 2, 10))
-    assert [call[0] for call in provider.reference_calls] == ["topix", "earnings", "master"]
+    assert [call[0] for call in provider.reference_calls] == [
+        "topix", "publications", "valuation", "master",
+    ]
 
 
 def test_light_upgrade_backfills_five_years_only_once(database_url) -> None:

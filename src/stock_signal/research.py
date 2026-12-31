@@ -7,7 +7,8 @@ from functools import cached_property
 
 from stock_signal.database import get_instruments_by_symbols, list_positions, load_daily_bars
 from stock_signal.domain.analysis import AnalysisResult, EntryStage, InvestmentAction
-from stock_signal.fundamentals import evaluate_financials
+from stock_signal.fundamentals import evaluate_financials, growth_pullback_eligible
+from stock_signal.light_history import market_comparisons
 from stock_signal.portfolio_risk import calculate_size, paired_risk
 from stock_signal.research_store import financial_sync_state, load_disclosures, load_risk_settings
 
@@ -18,6 +19,12 @@ class ResearchInputs:
     def __init__(self, database_url: str):
         self.database_url = database_url
         self._bars = {}
+        self._comparisons: dict[date, dict[str, dict]] = {}
+
+    def comparison(self, symbol: str, day: date) -> dict:
+        if day not in self._comparisons:
+            self._comparisons[day] = market_comparisons(self.database_url, day)
+        return self._comparisons[day].get(symbol, {})
 
     @cached_property
     def settings(self):
@@ -118,6 +125,9 @@ def enrich_analysis(
         decision.action.value if decision else "insufficient_data"
     )
     reasons = []
+    growth = bool(decision and decision.entry_strategy == "growth_pullback")
+    if growth and not growth_pullback_eligible(financials):
+        reasons.append("業績改善型の直近30日以内の営業利益予想上方修正・増益・加速が未確認です")
     if result.horizon_days == 20 and financials["status"] != "reviewed":
         reasons.extend(issue["message"] for issue in financials["issues"])
         reasons.extend(financials["cautions"] if financials["status"] == "caution" else [])
@@ -147,7 +157,20 @@ def enrich_analysis(
             ),
             cautions=decision.cautions + tuple(reasons),
         )
+    elif growth and decision and decision.action == InvestmentAction.BUY_CANDIDATE:
+        metrics = financials["metrics"]
+        decision = replace(
+            decision,
+            summary="業績改善型押し目：営業利益予想の上方修正・増益加速と25日線反発を確認しました",
+            reasons=decision.reasons + (
+                f"営業利益予想の修正率{metrics['forecast_op_revision_percent']:+.2f}%、"
+                f"営業利益の前年同期比の変化{metrics['op_acceleration_pp']:+.2f}ポイント",
+            ),
+        )
     inputs = inputs or ResearchInputs(database_url)
+    comparison = inputs.comparison(result.symbol, as_of) if provider == "jquants" else {}
+    window = 60 if result.horizon_days == 20 else 20
+    sector_metrics = comparison.get("sectors", {}).get(window)
     settings = inputs.settings
     holdings = inputs.holdings
     instruments = get_instruments_by_symbols(database_url, [result.symbol], provider or "jquants")
@@ -227,13 +250,18 @@ def enrich_analysis(
                 ),
                 "review_required",
             )
+        elif growth and not growth_pullback_eligible(financials):
+            screening_status = "conditions_not_met"
         else:
             screening_status = "risk_hold"
     return replace(
         result,
         investment_decision=decision,
         research={
-            "version": "light-research-v4",
+            "version": "light-research-v5",
+            "market_date": as_of.isoformat(),
+            "valuation": comparison.get("valuation"),
+            "sector": sector_metrics,
             "financials": financials,
             "portfolio": sizing,
             "technical_action": technical_action,
